@@ -1,247 +1,243 @@
-//! Parallel filesystem scan.
-//!
-//! Mirrors Baobab's scan engine: recursive directory walk, hard-link
-//! deduplication by (device, inode), allocated vs apparent size, max-depth
-//! collapsing, and single-filesystem confinement.
-
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::HashSet;
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rayon::prelude::*;
+use serde::Serialize;
+use walkdir::WalkDir;
 
+use crate::CANCELLED;
 
-/// A single node in the scanned tree.
-#[derive(Debug, Clone)]
+pub struct Options {
+    pub top: usize,
+    pub json: bool,
+    pub tree: bool,
+    pub tree_depth: usize,
+}
+
 pub struct Node {
-    #[allow(dead_code)]
     pub name: String,
-    #[allow(dead_code)]
-    pub path: PathBuf,
-    pub apparent: u64,
-    pub allocated: u64,
+    pub self_size: u64,
     pub children: Vec<Node>,
-    #[allow(dead_code)]
-    pub depth: usize,
 }
 
-impl Node {
-    fn new(name: String, path: PathBuf, depth: usize) -> Self {
-        Self {
-            name,
-            path,
-            apparent: 0,
-            allocated: 0,
-            children: Vec::new(),
-            depth,
-        }
-    }
+#[derive(Serialize)]
+struct JsonNode<'a> {
+    name: &'a str,
+    size: u64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    children: Vec<JsonNode<'a>>,
 }
 
-/// Options controlling a scan.
-#[derive(Debug, Clone)]
-pub struct ScanOptions {
-    /// Maximum depth to descend; 0 means unlimited.
-    pub max_depth: usize,
-    /// Do not cross filesystem boundaries.
-    pub one_filesystem: bool,
-}
-impl Default for ScanOptions {
-    fn default() -> Self {
-        Self { max_depth: 0, one_filesystem: false }
-    }
-}
-
-/// Result of a completed scan.
 pub struct ScanResult {
     pub root: Node,
-    pub total_apparent: u64,
-    pub total_allocated: u64,
-    pub total_files: u64,
-    pub total_dirs: u64,
-    pub elapsed: std::time::Duration,
+    pub elapsed_secs: f64,
+    pub dir_count: usize,
+    pub file_count: usize,
+    pub cancelled: bool,
 }
 
-/// Shared state for the parallel walk.
-struct ScanState {
-    seen: Mutex<HashMap<(u64, u64), ()>>,
-    total_apparent: AtomicU64,
-    total_allocated: AtomicU64,
-    total_files: AtomicU64,
-    total_dirs: AtomicU64,
-    cancel: Arc<AtomicBool>,
-    opts: ScanOptions,
+fn inode_hash(dev: u64, ino: u64) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for byte in dev.to_le_bytes().iter().chain(ino.to_le_bytes().iter()) {
+        h ^= *byte as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
-/// Scan a directory tree and return the aggregated result.
-pub fn scan(root: &Path, opts: ScanOptions, cancel: Arc<AtomicBool>) -> ScanResult {
+pub fn scan(root: &std::path::Path, _opts: &Options) -> ScanResult {
     let start = Instant::now();
 
-    let state = Arc::new(ScanState {
-        seen: Mutex::new(HashMap::new()),
-        total_apparent: AtomicU64::new(0),
-        total_allocated: AtomicU64::new(0),
-        total_files: AtomicU64::new(0),
-        total_dirs: AtomicU64::new(0),
-        cancel: cancel.clone(),
-        opts: opts.clone(),
-    });
+    let root = root.to_path_buf();
+    let root_name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/".to_string());
 
-    // Walk the tree in parallel.
-    let root_node = walk(root, 0, &state);
+    // ── Pass 1: walk + count ─────────────────────────────────────────────────
+    let dir_count = AtomicUsize::new(0);
+    let file_count = AtomicUsize::new(0);
 
+    WalkDir::new(&root)
+        .follow_links(false)
+        .into_iter()
+        .par_bridge()
+        .for_each(|entry| {
+            if CANCELLED.load(Ordering::Relaxed) {
+                return;
+            }
+            match entry {
+                Ok(e) => {
+                    if e.file_type().is_dir() {
+                        dir_count.fetch_add(1, Ordering::Relaxed);
+                    } else if e.file_type().is_file() {
+                        file_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Err(_) => {}
+            }
+        });
+
+    let cancelled = CANCELLED.load(Ordering::Relaxed);
+    let dc = dir_count.load(Ordering::Relaxed);
+    let fc = file_count.load(Ordering::Relaxed);
+
+    // ── Pass 2: build tree (dedup happens here) ──────────────────────────────
+    let seen_inodes = Arc::new(Mutex::new(HashSet::new()));
+    let root_node = build_tree(&root, &root_name, &seen_inodes);
+
+    let elapsed = start.elapsed().as_secs_f64();
     ScanResult {
         root: root_node,
-        total_apparent: state.total_apparent.load(Ordering::Relaxed),
-        total_allocated: state.total_allocated.load(Ordering::Relaxed),
-        total_files: state.total_files.load(Ordering::Relaxed),
-        total_dirs: state.total_dirs.load(Ordering::Relaxed),
-        elapsed: start.elapsed(),
+        elapsed_secs: elapsed,
+        dir_count: dc,
+        file_count: fc,
+        cancelled,
     }
 }
 
-fn walk(path: &Path, depth: usize, state: &ScanState) -> Node {
-    if state.cancel.load(Ordering::Relaxed) {
-        return Node::new(
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            path.to_path_buf(),
-            depth,
-        );
-    }
-
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-
-    let mut node = Node::new(name, path.to_path_buf(), depth);
-
-    let opts = &state.opts;
-    let max_depth = opts.max_depth;
+fn build_tree(path: &std::path::Path, name: &str, seen_inodes: &Arc<Mutex<HashSet<u64>>>) -> Node {
+    let mut children: Vec<Node> = Vec::new();
+    let mut self_size: u64 = 0;
 
     let entries = match std::fs::read_dir(path) {
         Ok(rd) => rd,
-        Err(_) => return node,
+        Err(_) => return Node { name: name.to_string(), self_size: 0, children },
     };
 
-    // Collect entries first so we can parallelize.
-    let mut child_paths: Vec<PathBuf> = Vec::new();
+    let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+
     for entry in entries.flatten() {
+        let ft = match entry.file_type() { Ok(ft) => ft, Err(_) => continue };
         let p = entry.path();
-        let ft = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => continue,
-        };
-
-        if ft.is_symlink() {
-            continue;
-        }
-
         if ft.is_dir() {
-            if opts.one_filesystem {
-                if let (Ok(a), Ok(b)) = (
-                    std::fs::metadata(path),
-                    std::fs::metadata(&p),
-                ) {
-                    use std::os::unix::fs::MetadataExt;
-                    if a.dev() != b.dev() {
-                        continue;
-                    }
-                }
-            }
-            child_paths.push(p);
+            subdirs.push(p);
         } else if ft.is_file() {
-            // Hard-link dedup for files.
-            if let Ok(meta) = std::fs::metadata(&p) {
-                use std::os::unix::fs::MetadataExt;
-                let key = (meta.dev(), meta.ino());
-                let mut seen = state.seen.lock().unwrap();
-                if seen.insert(key, ()).is_some() {
-                    continue;
-                }
-                drop(seen);
+            files.push(p);
+        }
+    }
 
-                let apparent = meta.len();
-                let allocated = meta.blocks() * 512;
-
-                state
-                    .total_apparent
-                    .fetch_add(apparent, Ordering::Relaxed);
-                state
-                    .total_allocated
-                    .fetch_add(allocated, Ordering::Relaxed);
-                state.total_files.fetch_add(1, Ordering::Relaxed);
-
-                node.apparent += apparent;
-                node.allocated += allocated;
+    // files: sum sizes, dedup by inode hash
+    for fp in &files {
+        if let Ok(meta) = std::fs::metadata(fp) {
+            let h = inode_hash(meta.dev(), meta.ino());
+            if seen_inodes.lock().unwrap().insert(h) {
+                self_size += meta.len();
             }
         }
     }
 
-    // Parallelize directory recursion.
-    let children: Vec<Node> = child_paths
+    // subdirs: recurse in parallel
+    let mut child_nodes: Vec<Node> = subdirs
         .par_iter()
-        .map(|p| {
-            if max_depth > 0 && depth + 1 >= max_depth {
-                // Collapse: just stat the directory itself.
-                let mut n = Node::new(
-                    p.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    p.clone(),
-                    depth + 1,
-                );
-                if let Ok(meta) = std::fs::metadata(p) {
-                    use std::os::unix::fs::MetadataExt;
-                    n.apparent = meta.len();
-                    n.allocated = meta.blocks() * 512;
-                }
-                n
-            } else {
-                walk(p, depth + 1, state)
-            }
+        .filter(|_| !CANCELLED.load(Ordering::Relaxed))
+        .map(|sp| {
+            let child_name = sp
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            build_tree(sp, &child_name, seen_inodes)
         })
         .collect();
 
-    for mut child in children {
-        node.apparent += child.apparent;
-        node.allocated += child.allocated;
-        node.children.append(&mut child.children);
-    }
+    // add subdirectory sizes
+    let subdir_total: u64 = child_nodes.iter().map(|c| c.self_size).sum();
+    self_size += subdir_total;
 
-    state.total_dirs.fetch_add(1, Ordering::Relaxed);
+    children.append(&mut child_nodes);
 
-    node
+    Node { name: name.to_string(), self_size, children }
 }
 
-/// Filesystem usage via statfs.
-pub struct FsUsage {
-    pub total: u64,
-    pub used: u64,
-    pub available: u64,
+pub fn print(result: &ScanResult, opts: &Options) {
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    if opts.json {
+        let json_root = JsonNode {
+            name: &result.root.name,
+            size: result.root.self_size,
+            children: result
+                .root
+                .children
+                .iter()
+                .map(|c| json_node(c, opts.tree_depth, 0))
+                .collect(),
+        };
+        let _ = serde_json::to_writer_pretty(&mut out, &json_root);
+        let _ = writeln!(out);
+        return;
+    }
+
+    if opts.tree {
+        print_tree(&result.root, opts.tree_depth, 0, &mut out);
+    } else {
+        let mut flat = Vec::new();
+        collect_flat(&result.root, &mut flat);
+        flat.sort_by(|a, b| b.1.cmp(&a.1));
+        for (name, size) in flat.iter().take(opts.top) {
+            let _ = writeln!(out, "{:>12}  {}", human_size(*size), name);
+        }
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "스캔 완료: {:.2}초, 디렉토리 {}개, 파일 {}개",
+        result.elapsed_secs, result.dir_count, result.file_count
+    );
+    if result.cancelled {
+        let _ = writeln!(out, "중단됨 (스캔 완료분은 출력합니다)");
+    }
 }
 
-pub fn fs_usage(path: &Path) -> Option<FsUsage> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).ok()?;
-    let dev = meta.dev();
-    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
-    let c_path = std::ffi::CString::new(path.to_string_lossy().as_ref()).ok()?;
-    let ret = unsafe { libc::statfs(c_path.as_ptr(), &mut stat) };
-    if ret != 0 {
-        return None;
+fn json_node<'a>(node: &'a Node, max_depth: usize, depth: usize) -> JsonNode<'a> {
+    let children = if depth < max_depth {
+        node.children
+            .iter()
+            .map(|c| json_node(c, max_depth, depth + 1))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    JsonNode { name: &node.name, size: node.self_size, children }
+}
+
+fn print_tree(node: &Node, max_depth: usize, depth: usize, out: &mut impl Write) {
+    let indent = "  ".repeat(depth);
+    let _ = writeln!(out, "{}{} ({})", indent, node.name, human_size(node.self_size));
+    if depth < max_depth {
+        let mut idx: Vec<usize> = (0..node.children.len()).collect();
+        idx.sort_by(|&a, &b| node.children[b].self_size.cmp(&node.children[a].self_size));
+        for i in idx {
+            print_tree(&node.children[i], max_depth, depth + 1, out);
+        }
     }
-    let _ = dev;
-    Some(FsUsage {
-        total: stat.f_blocks as u64 * stat.f_frsize as u64,
-        used: (stat.f_blocks - stat.f_bfree) as u64 * stat.f_frsize as u64,
-        available: stat.f_bavail as u64 * stat.f_frsize as u64,
-    })
+}
+
+fn collect_flat(node: &Node, out: &mut Vec<(String, u64)>) {
+    out.push((node.name.clone(), node.self_size));
+    for child in &node.children {
+        collect_flat(child, out);
+    }
+}
+
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    let mut val = bytes as f64;
+    let mut unit = 0;
+    while val >= 1024.0 && unit < UNITS.len() - 1 {
+        val /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {}", bytes, UNITS[0])
+    } else {
+        format!("{:.1} {}", val, UNITS[unit])
+    }
 }
