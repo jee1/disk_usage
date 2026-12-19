@@ -97,11 +97,11 @@ fn main() {
     let result = pool.install(|| scan::scan(&path, &opts));
 
     if json {
-        scan::print_json(&result);
+        scan::print_json(&result.root);
     } else if tree {
-        scan::print_tree(&result.root, opts.max_depth, 0);
+        scan::print_tree(&result.root, 0, opts.max_depth);
     } else {
-        scan::print_flat(&result, opts.top);
+        scan::print_flat(&result.root);
     }
 
     if result.cancelled {
