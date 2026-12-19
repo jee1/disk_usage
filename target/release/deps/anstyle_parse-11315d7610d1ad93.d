@@ -1,0 +1,11 @@
+/home/jee1lee/git/disk_usage/target/release/deps/anstyle_parse-11315d7610d1ad93.d: /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/lib.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/params.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/mod.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/definitions.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/table.rs
+
+/home/jee1lee/git/disk_usage/target/release/deps/libanstyle_parse-11315d7610d1ad93.rlib: /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/lib.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/params.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/mod.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/definitions.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/table.rs
+
+/home/jee1lee/git/disk_usage/target/release/deps/libanstyle_parse-11315d7610d1ad93.rmeta: /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/lib.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/params.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/mod.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/definitions.rs /home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/table.rs
+
+/home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/lib.rs:
+/home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/params.rs:
+/home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/mod.rs:
+/home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/definitions.rs:
+/home/jee1lee/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/anstyle-parse-1.0.1/src/state/table.rs:
