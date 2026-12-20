@@ -49,7 +49,7 @@ fn inode_hash(dev: u64, ino: u64) -> u64 {
     h
 }
 
-fn file_size(meta: &std::fs::Metadata, metric: Metric) -> u64 {
+pub fn file_size(meta: &std::fs::Metadata, metric: Metric) -> u64 {
     match metric {
         Metric::Allocated => meta.blocks().saturating_mul(512),
         Metric::Apparent => meta.len(),

@@ -1,3 +1,4 @@
+mod gui;
 mod scan;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +23,62 @@ fn main() {
     if args.len() < 2 {
         eprintln!("사용법: {} <경로> [옵션]", args.get(0).unwrap_or(&String::from("disk_usage")));
         eprintln!("옵션: --help, --json, --tree, --max-depth <n>, --top <n>, --apparent, --one-filesystem");
+        eprintln!("GUI:  {} gui <경로> [--port <n>] [--no-open]", args.get(0).unwrap_or(&String::from("disk_usage")));
         std::process::exit(1);
+    }
+
+    // gui 서브커맨드: 인자 파싱을 gui 로 위임
+    if args[1] == "gui" {
+        let mut path = None;
+        let mut port: u16 = 8765;
+        let mut open_browser = true;
+        let mut max_depth: usize = 0;
+        let mut top: usize = 0;
+        let mut apparent = false;
+        let mut one_fs = false;
+        let mut i = 2;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--port" => {
+                    i += 1;
+                    port = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(8765);
+                }
+                "--no-open" => open_browser = false,
+                "--max-depth" => {
+                    i += 1;
+                    max_depth = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0);
+                }
+                "-n" | "--top" => {
+                    i += 1;
+                    top = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0);
+                }
+                "--apparent" => apparent = true,
+                "-x" | "--one-filesystem" => one_fs = true,
+                other => {
+                    if other.starts_with('-') {
+                        eprintln!("알 수 없는 옵션: {}", other);
+                        std::process::exit(1);
+                    }
+                    path = Some(other.to_string());
+                }
+            }
+            i += 1;
+        }
+        let path = match path {
+            Some(p) => p,
+            None => {
+                eprintln!("경로를 지정하세요. 예: {} gui /home", args.get(0).unwrap_or(&String::from("disk_usage")));
+                std::process::exit(1);
+            }
+        };
+        let opts = scan::Options {
+            max_depth,
+            one_filesystem: one_fs,
+            metric: if apparent { scan::Metric::Apparent } else { scan::Metric::Allocated },
+            top,
+        };
+        gui::run(&path, &opts, port, open_browser);
+        return;
     }
 
     let mut path = None;
@@ -47,6 +103,9 @@ fn main() {
                 println!("  --apparent          aparent(보이는) 크기 사용");
                 println!("  -x, --one-filesystem  같은 파일시스템만 스캔");
                 println!("  -h, --help          도우미 표시");
+                println!("\nGUI:");
+                println!("  {} gui <경로> [--port <n>] [--no-open]", args.get(0).unwrap_or(&String::from("disk_usage")));
+                println!("  treemap/rings 차트를 브라우저로 엽니다 (기본 포트 8765)");
                 std::process::exit(0);
             }
             "--json" => json = true,

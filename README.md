@@ -8,6 +8,7 @@ Baobab(GNOME 디스크 사용량 분석기)를 Rust로 재구현한 CLI 도구�
 - **낮은 메모리 사용**: 평면 스캔 방식으로 트리 구조 메모리 overhead 최소화
 - **하드링크 감지**: `(dev, inode)` 기반 중복 제거
 - **다양한 출력 형식**: 텍스트, 트리 구조, JSON
+- **GUI**: treemap / rings 차트를 브라우저에서 (Baobab 스타일)
 - **Ctrl-C 안전**: SIGINT/SIGTERM 신호 처리 및 우아한 종료
 
 ## 빌드
@@ -54,6 +55,36 @@ cargo build --release
 
 # 같은 파일시스템만 스캔
 ./target/release/disk_usage /usr -x
+```
+
+## GUI
+
+CLI와 같은 바이너리의 `gui` 서브커맨드로 treemap / rings 차트를 브라우저에 띄운다.
+별도 설치물 없이 `127.0.0.1` 로컬 웹 서버를 열고 기본 브라우저로 페이지를 연다.
+
+```bash
+./target/release/disk_usage gui <경로> [옵션]
+```
+
+| 옵션 | 설명 |
+|------|------|
+| `--port <n>` | 대기 포트 (기본 8765) |
+| `--no-open` | 브라우저 자동 실행 생략 |
+| `--max-depth <n>` | 최대 깊이 제한 (0=무제한) |
+| `-n, --top <n>` | 자식 중 상위 n개만 표시 |
+| `--apparent` | aparent(보이는) 크기 사용 |
+| `-x, --one-filesystem` | 같은 파일시스템만 스캔 |
+
+페이지에서 블록에 마우스를 올리면 크기와 파일 수가 표시되고, 클릭하면 그 디렉터리로
+들어간다. 우클릭이나 ↑ 버튼으로 위로 돌아간다. 이름 검색창은 가장 큰 일치 항목으로
+이동한다.
+
+```bash
+# 예: /usr 스캔 GUI (자동으로 브라우저가 열린다)
+./target/release/disk_usage gui /usr
+
+# 예: 다른 포트, 브라우저 수동 실행
+./target/release/disk_usage gui /usr --port 9000 --no-open
 ```
 
 ## 성능
