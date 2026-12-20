@@ -33,7 +33,7 @@ Node {
 | `baobab_scanner_get_total_size`, `get_total_elements` | `Scan::total_apparent`, `total_allocated`, `files` |
 | `set_show_allocated_size` | `--apparent` / 기본 allocated |
 | `baobab_folder_display_*`, treeview | `--tree` 텍스트 트리 출력 |
-| treemap / rings chart | 없음 (CLI 출력으로 대체) |
+| treemap / rings chart | `gui` 서브커맨드 — 로컬 웹 서버 + 브라우저 canvas 차트 |
 | `baobab_location_*`, `queue_query_fs_usage`, `statfs` | `--fs-usage` 로 `statfs` 값 출력 |
 | `-a/--all-file-systems` | `--all-file-systems` (다른 마운트 건너뛰기) |
 | recent files, D-Bus, drag-drop | 없음 |
