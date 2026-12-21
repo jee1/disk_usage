@@ -30,6 +30,8 @@ pub struct Node {
     pub self_size: u64,
     /// 이 디렉터리 아래 모든 파일 수 (심볼릭 링크 포함, 하드링크 중복 제외).
     pub file_count: u64,
+    /// 직속 하위 디렉터리 수. `children` 이 접히거나 `top` 으로 잘려도 실제 수를 가진다.
+    pub dir_count: u64,
     /// 하위 디렉터리 노드. size 큰 순 정렬.
     pub children: Vec<Node>,
 }
@@ -47,8 +49,8 @@ pub fn file_size(meta: &std::fs::Metadata, metric: Metric) -> u64 {
     }
 }
 
-/// 깊이 우선 재귀로 디렉터리 하나를 처리한다. (size, self_size, file_count,
-/// children) 를 반환. depth >= max_depth 이면 children 을 비우고 크기만 합산.
+/// 깊이 우선 재귀로 디렉터리 하나를 처리한다. 이름은 호출한 쪽이 채운다.
+/// `depth >= max_depth` 이면 하위 디렉터리를 세되 `children` 은 만들지 않는다.
 fn scan_dir(
     path: &std::path::Path,
     depth: usize,
@@ -56,65 +58,56 @@ fn scan_dir(
     root_dev: u64,
     seen: &Mutex<HashSet<(u64, u64)>>,
     unreadable: &AtomicU64,
-) -> (u64, u64, u64, Vec<Node>) {
+) -> Node {
+    let mut node = Node {
+        name: String::new(),
+        size: 0,
+        self_size: 0,
+        file_count: 0,
+        dir_count: 0,
+        children: Vec::new(),
+    };
     if CANCELLED.load(Ordering::Relaxed) {
-        return (0, 0, 0, Vec::new());
+        return node;
     }
-
-    let mut size = 0u64;
-    let mut self_size = 0u64;
-    let mut file_count = 0u64;
-    let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
 
     let entries = match std::fs::read_dir(path) {
         Ok(rd) => rd,
         Err(_) => {
             unreadable.fetch_add(1, Ordering::Relaxed);
-            return (0, 0, 0, Vec::new());
+            return node;
         }
     };
 
+    let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
     for entry in entries {
         if CANCELLED.load(Ordering::Relaxed) {
-            return (size, self_size, file_count, Vec::new());
+            return node;
         }
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => {
-                unreadable.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
+        let Ok(entry) = entry else {
+            unreadable.fetch_add(1, Ordering::Relaxed);
+            continue;
         };
-
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => {
-                unreadable.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-        };
-
-        let ft = match entry.file_type() {
-            Ok(t) => t,
-            Err(_) => {
-                unreadable.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
+        let (Ok(meta), Ok(ft)) = (entry.metadata(), entry.file_type()) else {
+            unreadable.fetch_add(1, Ordering::Relaxed);
+            continue;
         };
 
         if ft.is_file() || ft.is_symlink() {
             // 하드링크 중복 제외: nlink > 1 인 일반 파일만 (dev, ino) 튜플로 검사
             if ft.is_file() && meta.nlink() > 1 {
-                let key = (meta.dev(), meta.ino());
-                let already = seen.lock().map(|mut s| !s.insert(key)).unwrap_or(false);
-                if already {
+                let first_time = seen
+                    .lock()
+                    .map(|mut s| s.insert((meta.dev(), meta.ino())))
+                    .unwrap_or(true);
+                if !first_time {
                     continue;
                 }
             }
             let s = file_size(&meta, opts.metric);
-            size += s;
-            self_size += s;
-            file_count += 1;
+            node.size += s;
+            node.self_size += s;
+            node.file_count += 1;
         } else if ft.is_dir() {
             if opts.one_filesystem && meta.dev() != root_dev {
                 continue;
@@ -122,39 +115,32 @@ fn scan_dir(
             subdirs.push(entry.path());
         }
     }
+    node.dir_count = subdirs.len() as u64;
 
-    // 깊이 초과면 하위를 세되 Node 는 만들지 않는다.
     let fold = opts.max_depth != 0 && depth >= opts.max_depth;
-
-    let results: Vec<(String, u64, u64, u64, Vec<Node>)> = subdirs
+    let results: Vec<Node> = subdirs
         .par_iter()
         .map(|p| {
-            let (s, ss, fc, kids) = scan_dir(p, depth + 1, opts, root_dev, seen, unreadable);
-            (dir_name(p), s, ss, fc, kids)
+            let mut child = scan_dir(p, depth + 1, opts, root_dev, seen, unreadable);
+            if !fold {
+                child.name = dir_name(p);
+            }
+            child
         })
         .collect();
 
-    let mut children: Vec<Node> = Vec::with_capacity(if fold { 0 } else { results.len() });
-    for (name, s, ss, fc, kids) in results {
-        size += s;
-        file_count += fc;
-        if !fold {
-            children.push(Node {
-                name,
-                size: s,
-                self_size: ss,
-                file_count: fc,
-                children: kids,
-            });
+    for child in &results {
+        node.size += child.size;
+        node.file_count += child.file_count;
+    }
+    if !fold {
+        node.children = results;
+        node.children.sort_by_key(|c| std::cmp::Reverse(c.size));
+        if opts.top > 0 {
+            node.children.truncate(opts.top);
         }
     }
-
-    children.sort_by_key(|c| std::cmp::Reverse(c.size));
-    if opts.top > 0 {
-        children.truncate(opts.top);
-    }
-
-    (size, self_size, file_count, children)
+    node
 }
 
 fn dir_name(p: &std::path::Path) -> String {
@@ -180,17 +166,11 @@ pub fn scan(root: &std::path::Path, opts: &Options) -> std::io::Result<ScanResul
     let seen: Mutex<HashSet<(u64, u64)>> = Mutex::new(HashSet::new());
     let unreadable = AtomicU64::new(0);
 
-    let (size, self_size, file_count, children) =
-        scan_dir(root, 0, opts, root_dev, &seen, &unreadable);
+    let mut root_node = scan_dir(root, 0, opts, root_dev, &seen, &unreadable);
+    root_node.name = dir_name(root);
 
     Ok(ScanResult {
-        root: Node {
-            name: dir_name(root),
-            size,
-            self_size,
-            file_count,
-            children,
-        },
+        root: root_node,
         cancelled: CANCELLED.load(Ordering::Relaxed),
         unreadable: unreadable.load(Ordering::Relaxed),
     })
@@ -266,6 +246,7 @@ mod tests {
         assert_eq!(a.name, "a");
         assert_eq!(a.size, 300);
         assert!(a.children.is_empty());
+        assert_eq!(a.dir_count, 1);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -283,6 +264,7 @@ mod tests {
         assert_eq!(res.root.children.len(), 1);
         assert_eq!(res.root.children[0].name, "big");
         assert_eq!(res.root.size, 250);
+        assert_eq!(res.root.dir_count, 2);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

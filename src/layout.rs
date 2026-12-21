@@ -35,41 +35,37 @@ pub fn squarify(sizes: &[u64], rect: Rect) -> Vec<Rect> {
     let area = |s: u64| -> f32 { s as f32 / total as f32 * rect.w * rect.h };
 
     let mut out = vec![zero; sizes.len()];
-    // strip = 현재 strip 에 들어간 항목의 (원래 index, 면적).
-    let mut strip: Vec<(usize, f32)> = Vec::new();
-    let mut free = rect; // 남은 배치 영역.
+    let mut free = rect;
     let mut i = 0;
     // 크기 0 은 정렬상 맨 뒤에 모이고 영역을 차지하지 않는다.
     while i < sizes.len() && sizes[i] > 0 {
         let short = free.w.min(free.h);
-        strip.push((i, area(sizes[i])));
-        // strip 안 최악 종횡비가 더 나빠지지 않는 동안만 strip 에 추가.
+        // strip 안 최악 종횡비는 가장 큰 면적과 가장 작은 면적에서만 결정된다.
+        // 큰 순 정렬이라 처음과 마지막 항목이다. 합계를 들고 다니므로 strip 길이에 비례한다.
+        let worst = |sum: f32, max: f32, min: f32| {
+            let t = sum / short;
+            (max / (t * t)).max(t * t / min)
+        };
+        let first = i;
+        let mut sum = area(sizes[i]);
+        let mut cur_worst = worst(sum, sum, sum);
         while i + 1 < sizes.len() && sizes[i + 1] > 0 {
-            let s_area: f32 = strip.iter().map(|(_, a)| *a).sum();
-            let thickness = s_area / short;
-            let worst = strip
-                .iter()
-                .map(|(_, a)| worst_ratio(*a, thickness))
-                .fold(0.0, f32::max);
             let next = area(sizes[i + 1]);
-            let s_area2 = s_area + next;
-            let worst2 = (strip.iter().map(|(_, a)| *a).chain(std::iter::once(next)))
-                .map(|a| worst_ratio(a, s_area2 / short))
-                .fold(0.0, f32::max);
-            if worst2 <= worst {
-                strip.push((i + 1, next));
-                i += 1;
-            } else {
+            let w2 = worst(sum + next, area(sizes[first]), next);
+            if w2 > cur_worst {
                 break;
             }
+            sum += next;
+            cur_worst = w2;
+            i += 1;
         }
-        // strip 을 free 영역의 짧은 변에 붙여 배치.
-        let s_area: f32 = strip.iter().map(|(_, a)| *a).sum();
-        let thickness = s_area / short;
-        let mut along = 0.0; // strip 진행 방향(긴 변) 누적 길이.
-        for &(idx, a) in &strip {
-            let len = a / thickness;
-            let r = if free.w >= free.h {
+
+        let thickness = sum / short;
+        let column = free.w >= free.h;
+        let mut along = 0.0;
+        for (idx, &size) in sizes.iter().enumerate().take(i + 1).skip(first) {
+            let len = area(size) / thickness;
+            out[idx] = if column {
                 // 짧은 변은 높이: 왼쪽 세로 띠, 항목은 위에서 아래로.
                 Rect {
                     x: free.x,
@@ -86,38 +82,28 @@ pub fn squarify(sizes: &[u64], rect: Rect) -> Vec<Rect> {
                     h: thickness,
                 }
             };
-            out[idx] = r;
             along += len;
         }
-        // 남은 영역을 두께만큼 줄인다.
-        if free.w >= free.h {
+        if column {
             free.x += thickness;
             free.w -= thickness;
         } else {
             free.y += thickness;
             free.h -= thickness;
         }
-        strip.clear();
         i += 1;
     }
     out
 }
 
-/// strip 안 항목 하나의 최악 종횡비: max(w/h, h/w).
-fn worst_ratio(area: f32, thickness: f32) -> f32 {
-    let len = area / thickness;
-    let a = len / thickness;
-    let b = thickness / len;
-    a.max(b)
-}
-
-/// BFS 로 부채꼴 배치를 만든다. root 자체는 내지 않고, ring 0 = root 의 직계 자식.
+/// BFS 로 부채꼴 배치를 만든다. 각 자식의 각도는 부모 `size` 대비 비율이라, 직속 파일이나
+/// `top` 으로 잘린 형제가 차지하는 몫은 빈 틈으로 남는다. root 자체는 내지 않고, ring 0 = root 의 직계 자식.
 /// 반환은 (Arc, 노드 참조) 쌍이며 BFS 순서와 같다.
 pub fn ring_layout<'a>(root: &'a Node, max_rings: usize) -> Vec<(Arc, &'a Node)> {
     let mut out = Vec::new();
     let mut queue: Vec<(Arc, &'a Node)> = Vec::new();
 
-    let total: u64 = root.children.iter().map(|c| c.size).sum();
+    let total = root.size;
     if total == 0 {
         return out;
     }
@@ -145,7 +131,7 @@ pub fn ring_layout<'a>(root: &'a Node, max_rings: usize) -> Vec<(Arc, &'a Node)>
         if parent_arc.ring + 1 >= max_rings {
             continue;
         }
-        let ctotal: u64 = parent.children.iter().map(|c| c.size).sum();
+        let ctotal = parent.size;
         if ctotal == 0 {
             continue;
         }
@@ -184,6 +170,7 @@ mod tests {
             size,
             self_size: size,
             file_count: 1,
+            dir_count: 0,
             children,
         }
     }
@@ -327,6 +314,16 @@ mod tests {
         let out1 = ring_layout(&root, 1);
         assert_eq!(out1.len(), 2);
         assert!(out1.iter().all(|(a, _)| a.ring == 0));
+    }
+
+    #[test]
+    fn ring_layout_leaves_gap_for_own_files() {
+        // a 는 직속 파일 200 + 하위 a1 100, 합 300. a1 은 a 호의 1/3 만 차지한다.
+        let root = n("root", 300, vec![n("a", 300, vec![n("a1", 100, vec![])])]);
+        let out = ring_layout(&root, 2);
+        let a = out[0].0;
+        let a1 = out[1].0;
+        assert!(((a1.a1 - a1.a0) - (a.a1 - a.a0) / 3.0).abs() < 1e-4);
     }
 
     #[test]

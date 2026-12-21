@@ -14,6 +14,7 @@ Node {
   size: u64,        // 아래 모든 파일 크기 합 (apparent 또는 allocated, 옵션으로 고름)
   self_size: u64,   // 직속 파일 크기 합
   file_count: u64,  // 아래 모든 파일 수
+  dir_count: u64,   // 직속 하위 디렉터리 수 (접히거나 top 으로 잘려도 실제 수)
   children: Vec<Node>, // 하위 디렉터리만, size 큰 순
 }
 ```

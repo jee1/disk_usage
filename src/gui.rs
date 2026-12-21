@@ -139,6 +139,25 @@ fn find_largest(
     }
 }
 
+/// 검색어에 맞는 가장 큰 노드를 보여 줄 focus. 항상 루트에서 찾는다.
+/// 빈 검색어는 루트, 하위가 없는 노드가 걸리면 그 부모를 보여 준다.
+fn search_focus(root: &Node, query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut best = None;
+    find_largest(root, &q, &mut Vec::new(), &mut best);
+    let mut path = best.map(|(_, p)| p).unwrap_or_default();
+    if path
+        .last()
+        .is_some_and(|_| node_at(root, &path).children.is_empty())
+    {
+        path.pop();
+    }
+    path
+}
+
 fn hash_hue(s: &str) -> f32 {
     // 이름이 같으면 색이 같도록 UTF-16 코드 단위 기준 31 곱 해시 (이전 웹 화면과 같은 색)
     let h = s
@@ -177,7 +196,7 @@ fn stat_line(node: &Node) -> String {
         "{}, 파일 {}개, 하위 디렉터리 {}개",
         human_size(node.size),
         node.file_count,
-        node.children.len()
+        node.dir_count
     )
 }
 
@@ -211,7 +230,6 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, root: &Node) {
-        let focus_node = node_at(root, &self.focus);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::Treemap, "treemap");
             ui.selectable_value(&mut self.view, View::Rings, "rings");
@@ -228,16 +246,7 @@ impl App {
                     .desired_width(180.0),
             );
             if resp.changed() {
-                let q = self.search.trim().to_lowercase();
-                if q.is_empty() {
-                    self.focus.clear();
-                } else {
-                    let mut best = None;
-                    find_largest(focus_node, &q, &mut Vec::new(), &mut best);
-                    if let Some((_, sub)) = best {
-                        self.focus.extend(sub);
-                    }
-                }
+                self.focus = search_focus(root, &self.search);
             }
         });
         let focus_node = node_at(root, &self.focus);
@@ -262,6 +271,18 @@ impl App {
         painter.rect_filled(rect, 0.0, BG);
         let focus_node = node_at(root, &self.focus);
         let pointer = response.hover_pos();
+        if focus_node.children.iter().all(|c| c.size == 0) {
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                format!(
+                    "하위 디렉터리가 없습니다 (직속 파일 {})",
+                    human_size(focus_node.self_size)
+                ),
+                FontId::proportional(14.0),
+                Color32::from_gray(0x99),
+            );
+        }
 
         let hovered: Option<&Node> = match self.view {
             View::Treemap => draw_treemap(&painter, rect, focus_node, pointer),
@@ -304,7 +325,13 @@ impl eframe::App for App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.poll_scan();
-        ui.ctx().request_repaint_after(Duration::from_millis(200));
+        // 스캔 결과 수신과 시그널(CANCELLED) 확인용 타이머
+        let tick = if matches!(self.load, Load::Scanning(_)) {
+            100
+        } else {
+            500
+        };
+        ui.ctx().request_repaint_after(Duration::from_millis(tick));
 
         // load 를 빌려 쓰는 동안 self 의 다른 필드를 바꾸므로 트리는 잠시 꺼낸다
         let load = std::mem::replace(&mut self.load, Load::Failed(String::new()));
@@ -353,6 +380,9 @@ fn draw_treemap<'a>(
     );
     let mut hovered = None;
     for (kid, r) in kids.iter().zip(&rects) {
+        if r.w < 1.0 || r.h < 1.0 {
+            continue;
+        }
         let rect = Rect::from_min_size(Pos2::new(r.x, r.y), Vec2::new(r.w, r.h));
         painter.rect_filled(rect, 0.0, hsl(hash_hue(&kid.name), 0.55, 0.42));
         painter.rect_stroke(rect.shrink(0.5), 0.0, stroke_bg(), egui::StrokeKind::Inside);
@@ -393,12 +423,17 @@ fn draw_rings<'a>(
     if max_r <= 0.0 {
         return None;
     }
-    let ring_w = max_r / MAX_RINGS as f32;
+    // 가운데 구멍(루트) 한 칸 + 고리 MAX_RINGS 칸
+    let ring_w = max_r / (MAX_RINGS + 1) as f32;
     let mut hovered = None;
 
     for (arc, n) in layout::ring_layout(node, MAX_RINGS) {
         let r0 = (arc.ring + 1) as f32 * ring_w;
         let r1 = (r0 + ring_w - 2.0).min(max_r);
+        // 호 길이가 1px 도 안 되는 조각은 보이지 않으니 메쉬를 만들지 않는다
+        if (arc.a1 - arc.a0) * r1 < 1.0 {
+            continue;
+        }
         let color = hsl(hash_hue(&n.name), 0.55, 0.48 - (arc.ring + 1) as f32 * 0.05);
         let outline = paint_segment(painter, center, r0, r1, arc.a0, arc.a1, color);
         painter.add(Shape::closed_line(outline, stroke_bg()));
@@ -505,6 +540,7 @@ mod tests {
             size,
             self_size: 0,
             file_count: 0,
+            dir_count: 0,
             children,
         }
     }
@@ -526,6 +562,15 @@ mod tests {
         let mut best = None;
         find_largest(&t, "big", &mut Vec::new(), &mut best);
         assert_eq!(best.map(|(_, p)| p), Some(vec![0]));
+    }
+
+    #[test]
+    fn search_starts_from_root_and_stops_above_leaves() {
+        let t = tree();
+        assert_eq!(search_focus(&t, ""), Vec::<usize>::new());
+        // "big-leaf" 는 하위가 없는 노드라 그 부모(Big)를 보여 준다
+        assert_eq!(search_focus(&t, "big-leaf"), vec![0]);
+        assert_eq!(search_focus(&t, "nothing"), Vec::<usize>::new());
     }
 
     #[test]

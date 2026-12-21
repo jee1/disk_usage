@@ -122,6 +122,9 @@ fn main() {
     };
 
     let flat = !args.gui && !args.json && !args.tree;
+    if flat && args.max_depth.is_some() {
+        eprintln!("--max-depth 는 --tree, --json, gui 에서만 쓰입니다 (기본 출력은 1단계)");
+    }
     let opts = scan::Options {
         max_depth: if flat { 1 } else { args.max_depth.unwrap_or(0) },
         one_filesystem: args.one_filesystem,

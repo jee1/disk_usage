@@ -75,6 +75,7 @@ mod tests {
             size,
             self_size: size,
             file_count: 1,
+            dir_count: 0,
             children: vec![],
         };
         Node {
@@ -82,6 +83,7 @@ mod tests {
             size: 3072,
             self_size: 1024,
             file_count: 3,
+            dir_count: 0,
             children: vec![kid("a", 2048)],
         }
     }
