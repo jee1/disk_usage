@@ -1,162 +1,482 @@
-//! GUI: 로컬 웹 서버 + 브라우저. treemap/rings 차트를 캔버스로 그린다.
+//! 네이티브 GUI (egui/eframe). treemap / rings 차트를 그린다.
 //!
-//! 선택 이유: egui/eframe 는 데스크톱 GUI 스택을 통째로 데려와서 단일 바이너리
-//! CLI 흐름에 무겁다. 웹 방식은 표준 라이브러리 TCP 서버와 정적 HTML 한 장으로
-//! 끝난다. 차트 로직은 브라우저 JS 가 그리고, Rust 는 스캔 결과를 JSON 으로
-//! 내려주는 역할만 한다.
-//!
-//! GUI 는 트리 전체가 필요하다. CLI 스캔은 1단계 디렉토리만 모으므로
-//! `scan_tree` (중첩 트리, 깊이 제한, 파일 수 포함) 를 따로 쓴다.
+//! 스캔은 별도 스레드에서 돌고(`scan::scan`, rayon 풀 `SCAN_THREADS` 개), 창은 바로 뜬다.
+//! 결과 트리는 `focus`(루트부터의 자식 인덱스 경로)로 드릴다운한다.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
-use std::thread;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
-use crate::scan;
+use eframe::egui::{
+    self, epaint::TextShape, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Vec2,
+};
 
-const INDEX_HTML: &str = include_str!("gui/index.html");
-const APP_JS: &str = include_str!("gui/app.js");
+use crate::layout;
+use crate::output::human_size;
+use crate::scan::{self, Node, Options, ScanResult};
 
-/// GUI 용 중첩 트리 노드. `build_node` 가 만든다.
-#[derive(serde::Serialize)]
-struct GuiNode {
-    name: String,
-    path: String,
-    size: u64,
-    file_count: u64,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    children: Vec<GuiNode>,
+const BG: Color32 = Color32::from_rgb(0x16, 0x16, 0x1a);
+const MAX_RINGS: usize = 5;
+
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Treemap,
+    Rings,
 }
 
-/// `path` 아래를 재귀로 훑어 중첩 트리를 만든다. 경로는 여기서 함께 채운다.
-///
-/// CLI 스캔(scan::scan)은 1단계 디렉토리만 모은 평면 결과라 treemap/rings 에
-/// 쓸 수 없다. GUI 는 중첩 트리가 필요하므로 별도 경로를 쓴다. 스캔 옵션
-/// (max_depth, one_filesystem, metric, top) 은 CLI 와 같은 의미를 따른다.
-fn build_node(path: &std::path::Path, opts: &scan::Options, depth: usize) -> GuiNode {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string_lossy().into_owned());
-    let mut size = 0u64;
-    let mut file_count = 0u64;
-    let mut children = Vec::new();
+enum Load {
+    Scanning(Receiver<std::io::Result<ScanResult>>),
+    Ready(ScanResult),
+    Failed(String),
+}
 
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            if crate::CANCELLED.load(Ordering::Relaxed) {
-                break;
+struct App {
+    root_path: PathBuf,
+    load: Load,
+    view: View,
+    /// 루트에서 현재 보는 노드까지의 자식 인덱스 경로.
+    focus: Vec<usize>,
+    search: String,
+}
+
+pub fn run(path: PathBuf, opts: Options) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    let scan_path = path.clone();
+    std::thread::spawn(move || {
+        let result = rayon::ThreadPoolBuilder::new()
+            .num_threads(crate::SCAN_THREADS)
+            .build()
+            .map_err(std::io::Error::other)
+            .and_then(|pool| pool.install(|| scan::scan(&scan_path, &opts)));
+        let _ = tx.send(result);
+    });
+
+    let title = format!("{} — disk_usage", path.display());
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1000.0, 700.0])
+            .with_title(title),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "disk_usage",
+        native,
+        Box::new(move |cc| {
+            install_korean_font(&cc.egui_ctx);
+            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            Ok(Box::new(App {
+                root_path: path,
+                load: Load::Scanning(rx),
+                view: View::Treemap,
+                focus: Vec::new(),
+                search: String::new(),
+            }))
+        }),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// egui 기본 글꼴에는 한글이 없다. fontconfig 가 고른 한글 글꼴을 뒤쪽 대체 글꼴로 붙인다.
+fn install_korean_font(ctx: &egui::Context) {
+    let bytes = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", ":lang=ko"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|p| std::fs::read(p.trim()).ok());
+    let Some(bytes) = bytes else {
+        eprintln!("한글 글꼴을 찾지 못했습니다(fc-match). 한글 이름이 깨져 보일 수 있습니다");
+        return;
+    };
+    let mut fonts = egui::FontDefinitions::default();
+    fonts
+        .font_data
+        .insert("ko".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        if let Some(list) = fonts.families.get_mut(&family) {
+            list.push("ko".into());
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn node_at<'a>(root: &'a Node, path: &[usize]) -> &'a Node {
+    path.iter().fold(root, |n, &i| &n.children[i])
+}
+
+/// `from` 아래에서 `target` 노드까지의 자식 인덱스 경로.
+fn path_to(from: &Node, target: &Node, out: &mut Vec<usize>) -> bool {
+    if std::ptr::eq(from, target) {
+        return true;
+    }
+    for (i, c) in from.children.iter().enumerate() {
+        out.push(i);
+        if path_to(c, target, out) {
+            return true;
+        }
+        out.pop();
+    }
+    false
+}
+
+/// `node` 아래에서 이름에 `q`(소문자)가 들어가는 가장 큰 노드의 경로.
+fn find_largest(node: &Node, q: &str, stack: &mut Vec<usize>, best: &mut Option<(u64, Vec<usize>)>) {
+    for (i, c) in node.children.iter().enumerate() {
+        stack.push(i);
+        if c.name.to_lowercase().contains(q) && best.as_ref().is_none_or(|(s, _)| c.size > *s) {
+            *best = Some((c.size, stack.clone()));
+        }
+        find_largest(c, q, stack, best);
+        stack.pop();
+    }
+}
+
+fn hash_hue(s: &str) -> f32 {
+    // 이름이 같으면 색이 같도록 UTF-16 코드 단위 기준 31 곱 해시 (이전 웹 화면과 같은 색)
+    let h = s
+        .encode_utf16()
+        .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+    (h % 360) as f32
+}
+
+fn hsl(h: f32, s: f32, l: f32) -> Color32 {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let to8 = |v: f32| ((v + m) * 255.0).round() as u8;
+    Color32::from_rgb(to8(r), to8(g), to8(b))
+}
+
+fn truncate_label(name: &str, max: usize) -> String {
+    if name.chars().count() > max {
+        let head: String = name.chars().take(max - 1).collect();
+        format!("{head}…")
+    } else {
+        name.to_string()
+    }
+}
+
+fn stat_line(node: &Node) -> String {
+    format!(
+        "{}, 파일 {}개, 하위 디렉터리 {}개",
+        human_size(node.size),
+        node.file_count,
+        node.children.len()
+    )
+}
+
+impl App {
+    fn poll_scan(&mut self) {
+        let Load::Scanning(rx) = &self.load else { return };
+        match rx.try_recv() {
+            Ok(Ok(result)) => self.load = Load::Ready(result),
+            Ok(Err(e)) => self.load = Load::Failed(format!("{}: {e}", self.root_path.display())),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.load = Load::Failed("스캔 스레드가 결과 없이 끝났습니다".into())
             }
-            let meta = match entry.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let p = entry.path();
-            if meta.is_file() {
-                size += scan::file_size(&meta, opts.metric);
-                file_count += 1;
-            } else if meta.is_dir() {
-                if opts.max_depth == 0 || depth + 1 < opts.max_depth {
-                    let child = build_node(&p, opts, depth + 1);
-                    size += child.size;
-                    file_count += child.file_count;
-                    children.push(child);
+        }
+    }
+
+    fn display_path(&self, root: &Node, idx_path: &[usize]) -> PathBuf {
+        let mut p = self.root_path.clone();
+        let mut n = root;
+        for &i in idx_path {
+            n = &n.children[i];
+            p.push(&n.name);
+        }
+        p
+    }
+
+    fn go_up(&mut self) {
+        self.focus.pop();
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, root: &Node) {
+        let focus_node = node_at(root, &self.focus);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.view, View::Treemap, "treemap");
+            ui.selectable_value(&mut self.view, View::Rings, "rings");
+            if ui
+                .add_enabled(!self.focus.is_empty(), egui::Button::new("↑"))
+                .on_hover_text("한 단계 위로 (우클릭도 동일)")
+                .clicked()
+            {
+                self.go_up();
+            }
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("이름 검색")
+                    .desired_width(180.0),
+            );
+            if resp.changed() {
+                let q = self.search.trim().to_lowercase();
+                if q.is_empty() {
+                    self.focus.clear();
+                } else {
+                    let mut best = None;
+                    find_largest(focus_node, &q, &mut Vec::new(), &mut best);
+                    if let Some((_, sub)) = best {
+                        self.focus.extend(sub);
+                    }
                 }
             }
+        });
+        let focus_node = node_at(root, &self.focus);
+        let mut names = vec![root.name.as_str()];
+        let mut n = root;
+        for &i in &self.focus {
+            n = &n.children[i];
+            names.push(n.name.as_str());
         }
-    }
-
-    // 큰 디렉토리가 먼저 오게 정렬 (treemap/rings 에서 크기 순 배치)
-    children.sort_by(|a, b| b.size.cmp(&a.size));
-    if opts.top > 0 {
-        children.truncate(opts.top);
-    }
-
-    let node_path = path.to_string_lossy().into_owned();
-    GuiNode {
-        name,
-        path: node_path,
-        size,
-        file_count,
-        children,
-    }
-}
-
-pub fn run(root: &str, opts: &scan::Options, port: u16, open_browser: bool) {
-    let root_node = build_node(std::path::Path::new(root), opts, 0);
-    let json = Arc::new(serde_json::to_string(&root_node).unwrap());
-
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("포트 {} 대기 실패: {}", port, e);
-            std::process::exit(1);
-        }
-    };
-    let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
-
-    println!("GUI: http://127.0.0.1:{}/ (중단: Ctrl-C)", actual_port);
-    if open_browser {
-        let url = format!("http://127.0.0.1:{}/", actual_port);
-        thread::spawn(move || {
-            let _ = std::process::Command::new("xdg-open").arg(&url).status();
+        ui.horizontal(|ui| {
+            ui.monospace(names.join(" / "));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(stat_line(focus_node));
+            });
         });
     }
 
-    for stream in listener.incoming() {
-        if crate::CANCELLED.load(Ordering::Relaxed) {
-            break;
-        }
-        match stream {
-            Ok(s) => {
-                let json = Arc::clone(&json);
-                // 요청 하나마다 스레드: 동시 접속이 여러 개라도 막히지 않는다
-                thread::spawn(move || handle(s, &json));
-            }
-            Err(_) => break,
-        }
-    }
-    println!("GUI 종료");
-}
+    /// 차트 영역을 그리고 마우스 아래 노드를 돌려준다. 클릭과 우클릭도 여기서 처리한다.
+    fn chart(&mut self, ui: &mut egui::Ui, root: &Node) {
+        let (response, painter) =
+            ui.allocate_painter(ui.available_size(), Sense::click());
+        let rect = response.rect;
+        painter.rect_filled(rect, 0.0, BG);
+        let focus_node = node_at(root, &self.focus);
+        let pointer = response.hover_pos();
 
-fn handle(mut stream: std::net::TcpStream, json: &str) {
-    let mut buf = [0u8; 4096];
-    let mut req_len = 0;
-    loop {
-        match stream.read(&mut buf[req_len..]) {
-            Ok(0) => return,
-            Ok(n) => {
-                req_len += n;
-                if req_len >= buf.len() || buf[..req_len].windows(4).any(|w| w == b"\r\n\r\n") {
-                    break;
+        let hovered: Option<&Node> = match self.view {
+            View::Treemap => draw_treemap(&painter, rect, focus_node, pointer),
+            View::Rings => draw_rings(&painter, rect, focus_node, pointer),
+        };
+
+        if response.secondary_clicked() {
+            self.go_up();
+        } else if response.clicked() {
+            if let Some(n) = hovered.filter(|n| !n.children.is_empty() && !std::ptr::eq(*n, focus_node)) {
+                let mut sub = Vec::new();
+                if path_to(focus_node, n, &mut sub) {
+                    self.focus.extend(sub);
                 }
             }
-            Err(_) => return,
+        }
+
+        if let Some(n) = hovered {
+            let mut sub = Vec::new();
+            let full = if path_to(focus_node, n, &mut sub) {
+                let mut all = self.focus.clone();
+                all.extend(sub);
+                self.display_path(root, &all)
+            } else {
+                self.root_path.clone()
+            };
+            response.on_hover_ui_at_pointer(|ui| {
+                ui.strong(full.display().to_string());
+                ui.label(stat_line(n));
+            });
         }
     }
-    let request = String::from_utf8_lossy(&buf[..req_len]);
-    let path = request
-        .lines()
-        .next()
-        .and_then(|l| l.split(' ').nth(1))
-        .unwrap_or("/");
+}
 
-    let (status, body, ctype) = match path {
-        "/" | "/index.html" => ("200 OK", INDEX_HTML, "text/html; charset=utf-8"),
-        "/app.js" => ("200 OK", APP_JS, "application/javascript; charset=utf-8"),
-        "/data.json" => ("200 OK", json, "application/json; charset=utf-8"),
-        _ => ("404 Not Found", "not found", "text/plain; charset=utf-8"),
-    };
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if crate::CANCELLED.load(Ordering::Relaxed) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.poll_scan();
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
 
-    let resp = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        status,
-        ctype,
-        body.len()
+        // load 를 빌려 쓰는 동안 self 의 다른 필드를 바꾸므로 트리는 잠시 꺼낸다
+        let load = std::mem::replace(&mut self.load, Load::Failed(String::new()));
+        match &load {
+            Load::Scanning(_) => {
+                ui.centered_and_justified(|ui| {
+                    ui.label(format!("스캔 중… {}", self.root_path.display()));
+                });
+            }
+            Load::Failed(msg) => {
+                ui.centered_and_justified(|ui| {
+                    ui.colored_label(Color32::LIGHT_RED, msg);
+                });
+            }
+            Load::Ready(result) => {
+                egui::Panel::top("header").show(ui, |ui| self.header(ui, &result.root));
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| self.chart(ui, &result.root));
+            }
+        }
+        self.load = load;
+    }
+}
+
+fn stroke_bg() -> Stroke {
+    Stroke::new(1.0, BG)
+}
+
+fn draw_treemap<'a>(
+    painter: &egui::Painter,
+    area: Rect,
+    node: &'a Node,
+    pointer: Option<Pos2>,
+) -> Option<&'a Node> {
+    let kids: Vec<&Node> = node.children.iter().filter(|c| c.size > 0).collect();
+    let sizes: Vec<u64> = kids.iter().map(|c| c.size).collect();
+    let rects = layout::squarify(
+        &sizes,
+        layout::Rect { x: area.min.x, y: area.min.y, w: area.width(), h: area.height() },
     );
-    let _ = stream.write_all(resp.as_bytes());
-    let _ = stream.write_all(body.as_bytes());
-    let _ = stream.flush();
+    let mut hovered = None;
+    for (kid, r) in kids.iter().zip(&rects) {
+        let rect = Rect::from_min_size(Pos2::new(r.x, r.y), Vec2::new(r.w, r.h));
+        painter.rect_filled(rect, 0.0, hsl(hash_hue(&kid.name), 0.55, 0.42));
+        painter.rect_stroke(rect.shrink(0.5), 0.0, stroke_bg(), egui::StrokeKind::Inside);
+        if r.w > 46.0 && r.h > 18.0 {
+            let clip = painter.with_clip_rect(rect);
+            clip.text(
+                rect.min + Vec2::new(5.0, 3.0),
+                Align2::LEFT_TOP,
+                truncate_label(&kid.name, 18),
+                FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+            if r.h > 34.0 {
+                clip.text(
+                    rect.min + Vec2::new(5.0, 18.0),
+                    Align2::LEFT_TOP,
+                    human_size(kid.size),
+                    FontId::proportional(12.0),
+                    Color32::from_white_alpha(190),
+                );
+            }
+        }
+        if pointer.is_some_and(|p| rect.contains(p)) {
+            hovered = Some(*kid);
+        }
+    }
+    hovered
+}
+
+fn draw_rings<'a>(
+    painter: &egui::Painter,
+    area: Rect,
+    node: &'a Node,
+    pointer: Option<Pos2>,
+) -> Option<&'a Node> {
+    let center = area.center();
+    let max_r = area.width().min(area.height()) / 2.0 - 12.0;
+    if max_r <= 0.0 {
+        return None;
+    }
+    let ring_w = max_r / MAX_RINGS as f32;
+    let mut hovered = None;
+
+    for (arc, n) in layout::ring_layout(node, MAX_RINGS) {
+        let r0 = (arc.ring + 1) as f32 * ring_w;
+        let r1 = (r0 + ring_w - 2.0).min(max_r);
+        let color = hsl(hash_hue(&n.name), 0.55, 0.48 - (arc.ring + 1) as f32 * 0.05);
+        let outline = paint_segment(painter, center, r0, r1, arc.a0, arc.a1, color);
+        painter.add(Shape::closed_line(outline, stroke_bg()));
+
+        let mid_a = (arc.a0 + arc.a1) / 2.0;
+        let mid_r = (r0 + r1) / 2.0;
+        if (arc.a1 - arc.a0) * mid_r > 40.0 && r1 - r0 > 14.0 {
+            let mut rot = mid_a;
+            if rot > std::f32::consts::FRAC_PI_2 && rot < std::f32::consts::PI * 1.5 {
+                rot += std::f32::consts::PI;
+            }
+            let galley = painter.layout_no_wrap(
+                truncate_label(&n.name, 14),
+                FontId::proportional(11.0),
+                Color32::WHITE,
+            );
+            let mid = center + Vec2::angled(mid_a) * mid_r;
+            let half = galley.size() / 2.0;
+            let (sin, cos) = rot.sin_cos();
+            let offset = Vec2::new(-half.x * cos + half.y * sin, -half.x * sin - half.y * cos);
+            painter.add(TextShape::new(mid + offset, galley, Color32::WHITE).with_angle(rot));
+        }
+
+        if let Some(p) = pointer {
+            let d = p - center;
+            let mut a = d.y.atan2(d.x);
+            if a < 0.0 {
+                a += std::f32::consts::TAU;
+            }
+            if d.length() >= r0 && d.length() <= r1 && layout::arc_hit(&arc, a) {
+                hovered = Some(n);
+            }
+        }
+    }
+
+    painter.circle_filled(center, ring_w - 4.0, BG);
+    painter.text(
+        center - Vec2::new(0.0, 7.0),
+        Align2::CENTER_CENTER,
+        human_size(node.size),
+        FontId::proportional(13.0),
+        Color32::from_gray(0xee),
+    );
+    painter.text(
+        center + Vec2::new(0.0, 9.0),
+        Align2::CENTER_CENTER,
+        truncate_label(&node.name, 16),
+        FontId::proportional(10.0),
+        Color32::from_gray(0x99),
+    );
+
+    if hovered.is_none() {
+        if let Some(p) = pointer {
+            if (p - center).length() < ring_w - 4.0 {
+                hovered = Some(node);
+            }
+        }
+    }
+    hovered
+}
+
+/// 부채꼴 띠 하나를 삼각형 메쉬로 채우고 외곽선 점 목록을 돌려준다.
+/// egui 의 convex 채우기는 호가 180도를 넘는 띠에서 깨지므로 직접 삼각형을 만든다.
+fn paint_segment(
+    painter: &egui::Painter,
+    center: Pos2,
+    r0: f32,
+    r1: f32,
+    a0: f32,
+    a1: f32,
+    color: Color32,
+) -> Vec<Pos2> {
+    let steps = (((a1 - a0) / 0.05).ceil() as usize).max(1);
+    let mut mesh = Mesh::default();
+    let mut outer = Vec::with_capacity(steps + 1);
+    let mut inner = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = a0 + (a1 - a0) * i as f32 / steps as f32;
+        let dir = Vec2::angled(a);
+        outer.push(center + dir * r1);
+        inner.push(center + dir * r0);
+    }
+    for i in 0..=steps {
+        mesh.colored_vertex(outer[i], color);
+        mesh.colored_vertex(inner[i], color);
+    }
+    for i in 0..steps as u32 {
+        let o = i * 2;
+        mesh.add_triangle(o, o + 1, o + 2);
+        mesh.add_triangle(o + 1, o + 3, o + 2);
+    }
+    painter.add(Shape::mesh(mesh));
+    outer.extend(inner.into_iter().rev());
+    outer
 }

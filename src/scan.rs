@@ -137,14 +137,13 @@ fn scan_dir(
     let mut children: Vec<Node> = Vec::with_capacity(if fold { 0 } else { results.len() });
     for (name, s, ss, fc, kids) in results {
         size += s;
-        self_size += ss;
         file_count += fc;
         if !fold {
             children.push(Node { name, size: s, self_size: ss, file_count: fc, children: kids });
         }
     }
 
-    children.sort_by(|a, b| b.size.cmp(&a.size));
+    children.sort_by_key(|c| std::cmp::Reverse(c.size));
     if opts.top > 0 {
         children.truncate(opts.top);
     }
@@ -233,6 +232,7 @@ mod tests {
     #[test]
     fn hardlink_counted_once() {
         let dir = temp_dir("hardlink");
+        std::fs::create_dir_all(&dir).unwrap();
         write_file(&dir.join("f"), 100);
         std::fs::hard_link(dir.join("f"), dir.join("g")).unwrap();
 

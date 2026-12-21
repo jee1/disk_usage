@@ -60,7 +60,7 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Parsed, String> {
     let mut one_filesystem = false;
     let mut first = true;
 
-    let mut number = |flag: &str, it: &mut I| -> Result<usize, String> {
+    let number = |flag: &str, it: &mut I| -> Result<usize, String> {
         it.next()
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| format!("{flag} 에는 0 이상의 정수가 필요합니다"))
