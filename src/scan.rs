@@ -139,7 +139,13 @@ fn scan_dir(
         size += s;
         file_count += fc;
         if !fold {
-            children.push(Node { name, size: s, self_size: ss, file_count: fc, children: kids });
+            children.push(Node {
+                name,
+                size: s,
+                self_size: ss,
+                file_count: fc,
+                children: kids,
+            });
         }
     }
 
@@ -272,10 +278,7 @@ mod tests {
         write_file(&dir.join("big/f"), 200);
         write_file(&dir.join("small/f"), 50);
 
-        let o = Options {
-            top: 1,
-            ..opts()
-        };
+        let o = Options { top: 1, ..opts() };
         let res = scan(&dir, &o).unwrap();
         assert_eq!(res.root.children.len(), 1);
         assert_eq!(res.root.children[0].name, "big");

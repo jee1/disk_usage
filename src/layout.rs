@@ -47,7 +47,10 @@ pub fn squarify(sizes: &[u64], rect: Rect) -> Vec<Rect> {
         while i + 1 < sizes.len() && sizes[i + 1] > 0 {
             let s_area: f32 = strip.iter().map(|(_, a)| *a).sum();
             let thickness = s_area / short;
-            let worst = strip.iter().map(|(_, a)| worst_ratio(*a, thickness)).fold(0.0, f32::max);
+            let worst = strip
+                .iter()
+                .map(|(_, a)| worst_ratio(*a, thickness))
+                .fold(0.0, f32::max);
             let next = area(sizes[i + 1]);
             let s_area2 = s_area + next;
             let worst2 = (strip.iter().map(|(_, a)| *a).chain(std::iter::once(next)))
@@ -204,7 +207,11 @@ mod tests {
         assert_eq!(out.len(), 7);
 
         let total_area: f32 = out.iter().map(|r| r.w * r.h).sum();
-        assert!((total_area - 6000.0).abs() < 1.0, "area sum = {}", total_area);
+        assert!(
+            (total_area - 6000.0).abs() < 1.0,
+            "area sum = {}",
+            total_area
+        );
 
         for (i, r) in out.iter().enumerate() {
             let expect = sizes[i] as f32 / 24.0 * 6000.0;
@@ -248,12 +255,15 @@ mod tests {
         let out = squarify(&[0, 0, 0], rect);
         assert_eq!(out.len(), 3);
         for r in &out {
-            assert_eq!(*r, Rect {
-                x: rect.x,
-                y: rect.y,
-                w: 0.0,
-                h: 0.0,
-            });
+            assert_eq!(
+                *r,
+                Rect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: 0.0,
+                    h: 0.0,
+                }
+            );
         }
     }
 

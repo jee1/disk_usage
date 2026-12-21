@@ -84,14 +84,29 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Parsed, String> {
     }
 
     let path = path.ok_or("경로를 지정하세요. --help 참조.")?;
-    Ok(Parsed::Run(Args { gui, path, json, tree, max_depth, top, apparent, one_filesystem }))
+    Ok(Parsed::Run(Args {
+        gui,
+        path,
+        json,
+        tree,
+        max_depth,
+        top,
+        apparent,
+        one_filesystem,
+    }))
 }
 
 fn main() {
     // SA_RESTART 없음: 차단된 syscall 은 EINTR 로 깨어난다
     unsafe {
-        libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, handle_signal as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGINT,
+            handle_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            handle_signal as *const () as libc::sighandler_t,
+        );
     }
 
     let args = match parse_args(std::env::args().skip(1)) {
@@ -110,7 +125,11 @@ fn main() {
     let opts = scan::Options {
         max_depth: if flat { 1 } else { args.max_depth.unwrap_or(0) },
         one_filesystem: args.one_filesystem,
-        metric: if args.apparent { scan::Metric::Apparent } else { scan::Metric::Allocated },
+        metric: if args.apparent {
+            scan::Metric::Apparent
+        } else {
+            scan::Metric::Allocated
+        },
         top: args.top,
     };
 
@@ -179,7 +198,16 @@ mod tests {
 
     #[test]
     fn parses_path_and_flags() {
-        let a = run_args(&["/usr", "--json", "-n", "3", "--max-depth", "2", "-x", "--apparent"]);
+        let a = run_args(&[
+            "/usr",
+            "--json",
+            "-n",
+            "3",
+            "--max-depth",
+            "2",
+            "-x",
+            "--apparent",
+        ]);
         assert!(!a.gui && a.json && a.apparent && a.one_filesystem);
         assert_eq!((a.top, a.max_depth), (3, Some(2)));
         assert_eq!(a.path, PathBuf::from("/usr"));

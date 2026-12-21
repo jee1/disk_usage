@@ -39,7 +39,13 @@ pub fn print_tree(out: &mut impl Write, node: &Node) -> io::Result<()> {
 }
 
 fn print_tree_inner(out: &mut impl Write, node: &Node, depth: usize) -> io::Result<()> {
-    writeln!(out, "{}{}: {}", "  ".repeat(depth), node.name, human_size(node.size))?;
+    writeln!(
+        out,
+        "{}{}: {}",
+        "  ".repeat(depth),
+        node.name,
+        human_size(node.size)
+    )?;
     for child in &node.children {
         print_tree_inner(out, child, depth + 1)?;
     }
@@ -89,7 +95,10 @@ mod tests {
     #[test]
     fn flat_lists_children_and_own_files() {
         let out = render(print_flat);
-        assert_eq!(out, "총 합계: 3.00 KiB\na: 2.00 KiB\n(직속 파일): 1.00 KiB\n");
+        assert_eq!(
+            out,
+            "총 합계: 3.00 KiB\na: 2.00 KiB\n(직속 파일): 1.00 KiB\n"
+        );
     }
 
     #[test]

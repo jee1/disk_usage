@@ -91,9 +91,10 @@ fn install_korean_font(ctx: &egui::Context) {
         return;
     };
     let mut fonts = egui::FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("ko".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+    fonts.font_data.insert(
+        "ko".into(),
+        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+    );
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         if let Some(list) = fonts.families.get_mut(&family) {
             list.push("ko".into());
@@ -122,7 +123,12 @@ fn path_to(from: &Node, target: &Node, out: &mut Vec<usize>) -> bool {
 }
 
 /// `node` 아래에서 이름에 `q`(소문자)가 들어가는 가장 큰 노드의 경로.
-fn find_largest(node: &Node, q: &str, stack: &mut Vec<usize>, best: &mut Option<(u64, Vec<usize>)>) {
+fn find_largest(
+    node: &Node,
+    q: &str,
+    stack: &mut Vec<usize>,
+    best: &mut Option<(u64, Vec<usize>)>,
+) {
     for (i, c) in node.children.iter().enumerate() {
         stack.push(i);
         if c.name.to_lowercase().contains(q) && best.as_ref().is_none_or(|(s, _)| c.size > *s) {
@@ -177,7 +183,9 @@ fn stat_line(node: &Node) -> String {
 
 impl App {
     fn poll_scan(&mut self) {
-        let Load::Scanning(rx) = &self.load else { return };
+        let Load::Scanning(rx) = &self.load else {
+            return;
+        };
         match rx.try_recv() {
             Ok(Ok(result)) => self.load = Load::Ready(result),
             Ok(Err(e)) => self.load = Load::Failed(format!("{}: {e}", self.root_path.display())),
@@ -249,8 +257,7 @@ impl App {
 
     /// 차트 영역을 그리고 마우스 아래 노드를 돌려준다. 클릭과 우클릭도 여기서 처리한다.
     fn chart(&mut self, ui: &mut egui::Ui, root: &Node) {
-        let (response, painter) =
-            ui.allocate_painter(ui.available_size(), Sense::click());
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click());
         let rect = response.rect;
         painter.rect_filled(rect, 0.0, BG);
         let focus_node = node_at(root, &self.focus);
@@ -264,7 +271,9 @@ impl App {
         if response.secondary_clicked() {
             self.go_up();
         } else if response.clicked() {
-            if let Some(n) = hovered.filter(|n| !n.children.is_empty() && !std::ptr::eq(*n, focus_node)) {
+            if let Some(n) =
+                hovered.filter(|n| !n.children.is_empty() && !std::ptr::eq(*n, focus_node))
+            {
                 let mut sub = Vec::new();
                 if path_to(focus_node, n, &mut sub) {
                     self.focus.extend(sub);
@@ -335,7 +344,12 @@ fn draw_treemap<'a>(
     let sizes: Vec<u64> = kids.iter().map(|c| c.size).collect();
     let rects = layout::squarify(
         &sizes,
-        layout::Rect { x: area.min.x, y: area.min.y, w: area.width(), h: area.height() },
+        layout::Rect {
+            x: area.min.x,
+            y: area.min.y,
+            w: area.width(),
+            h: area.height(),
+        },
     );
     let mut hovered = None;
     for (kid, r) in kids.iter().zip(&rects) {
@@ -486,14 +500,24 @@ mod tests {
     use super::*;
 
     fn n(name: &str, size: u64, children: Vec<Node>) -> Node {
-        Node { name: name.into(), size, self_size: 0, file_count: 0, children }
+        Node {
+            name: name.into(),
+            size,
+            self_size: 0,
+            file_count: 0,
+            children,
+        }
     }
 
     fn tree() -> Node {
-        n("r", 10, vec![
-            n("Big", 6, vec![n("big-leaf", 5, vec![])]),
-            n("other", 4, vec![n("BIG-small", 1, vec![])]),
-        ])
+        n(
+            "r",
+            10,
+            vec![
+                n("Big", 6, vec![n("big-leaf", 5, vec![])]),
+                n("other", 4, vec![n("BIG-small", 1, vec![])]),
+            ],
+        )
     }
 
     #[test]
