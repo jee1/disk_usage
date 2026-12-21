@@ -6,44 +6,60 @@ mount/volume API, D-Bus hostname 인터페이스를 가진다.
 
 ## 핵심 데이터 형태
 
-스캔의 단위 값은 `(apparent_size, allocated_size, depth, path)` 이다.
-트리 노드는 아래 하나만 가진다.
+스캔 결과는 디렉터리 노드 트리 하나다 (`scan::Node`).
 
 ```
 Node {
-  name: Box<str>,
-  apparent: u64,      // stat 의 st_size 합
-  allocated: u64,     // st_blocks * 512 합 (디스크가 실제로 쓰는 양)
-  children: Vec<Node>,
-  depth: u16,
+  name: String,
+  size: u64,        // 아래 모든 파일 크기 합 (apparent 또는 allocated, 옵션으로 고름)
+  self_size: u64,   // 직속 파일 크기 합
+  file_count: u64,  // 아래 모든 파일 수
+  dir_count: u64,   // 직속 하위 디렉터리 수 (접히거나 top 으로 잘려도 실제 수)
+  children: Vec<Node>, // 하위 디렉터리만, size 큰 순
 }
 ```
 
-- 파일은 리프 노드 1개. 디렉터리는 자식 합.
-- 하드링크는 `(dev, ino)` 로dedup 한다 (`baobab_hard_link_equal`, `baobab_hard_link_hash` 에 대응).
-  한 `(dev, ino)` 는 트리에서 한 번만 크기에 더한다.
-- 심볼릭 링크는 따라가지 않는다. 링크 자체 크기만 apparent 에 더한다.
-- `max_depth` 가 넘으면 그 아래는 세지 않고 노드 하나로 접는다.
+- 파일은 노드가 아니다. 디렉터리의 `self_size` 와 `file_count` 에 합쳐진다.
+- allocated 는 `st_blocks * 512`, apparent 는 `st_size`.
+- 하드링크: `nlink > 1` 인 일반 파일만 `(dev, ino)` 집합에 넣고 두 번째부터 건너뛴다
+  (`baobab_hard_link_equal`, `baobab_hard_link_hash` 에 대응).
+- 심볼릭 링크는 따라가지 않는다. 링크 자체 크기만 더한다.
+- `max_depth` 를 넘는 디렉터리는 노드를 만들지 않고 크기와 파일 수만 부모에 더한다.
+- `top` 이 있으면 각 노드의 자식을 큰 순 N개만 남긴다. `size` 는 자르기 전 값이다.
+- 읽지 못한 디렉터리나 항목은 `ScanResult::unreadable` 에 센다.
+- 하드링크가 서로 다른 디렉터리에 걸려 있으면 병렬 순서에 따라 먼저 닿는 쪽에 크기가 잡힌다.
+  루트 합계는 항상 같고 디렉터리별 크기는 실행마다 달라질 수 있다.
+- 시그널로 중단되면 완료분만 출력하고 종료 코드 130 으로 끝난다.
 
 ## 원본 기능 → 이 구현의 대응
 
 | Baobab | disk_usage |
 | --- | --- |
-| `baobab_scanner_*`, `scan_in_thread`, `cancel_and_reset` | rayon 병렬 walk + `AtomicBool` cancel |
-| `baobab_scanner_get_total_size`, `get_total_elements` | `Scan::total_apparent`, `total_allocated`, `files` |
+| `baobab_scanner_*`, `scan_in_thread`, `cancel_and_reset` | rayon 병렬 재귀 + `AtomicBool` cancel |
+| `baobab_scanner_get_total_size`, `get_total_elements` | `Node::size`, `Node::file_count` |
 | `set_show_allocated_size` | `--apparent` / 기본 allocated |
 | `baobab_folder_display_*`, treeview | `--tree` 텍스트 트리 출력 |
-| treemap / rings chart | `gui` 서브커맨드 — 로컬 웹 서버 + 브라우저 canvas 차트 |
-| `baobab_location_*`, `queue_query_fs_usage`, `statfs` | `--fs-usage` 로 `statfs` 값 출력 |
-| `-a/--all-file-systems` | `--all-file-systems` (다른 마운트 건너뛰기) |
+| treemap / rings chart | `gui` 서브커맨드: egui 네이티브 창(CPU 렌더링) (`gui.rs` 그리기, `layout.rs` 배치 계산) |
+| `baobab_location_*`, `queue_query_fs_usage`, `statfs` | 없음 (`--fs-usage` 는 구현하지 않았다) |
+| `-a/--all-file-systems` | `-x/--one-filesystem` (다른 마운트 건너뛰기, 방향은 반대) |
 | recent files, D-Bus, drag-drop | 없음 |
+
+## 모듈
+
+- `scan.rs`: 디렉터리 스캔. `Node` 트리를 만든다. 출력과 화면을 모른다.
+- `output.rs`: `Node` 를 텍스트, 트리, JSON 으로 쓴다 (`io::Write` 로).
+- `layout.rs`: squarified treemap 과 rings 부채꼴 배치. egui 에 의존하지 않는 순수 함수.
+- `gui.rs`: egui 앱(`egui_software_backend`). 스캔 스레드, 드릴다운, 검색, 그리기.
+- `main.rs`: 인자 파싱, 신호 처리, rayon 풀(5개) 생성.
 
 ## 성능 목표
 
-- 원본 대비 시간과 최대 RSS 가 모두 작을 것.
-- 병렬 walk: 디렉터리 단위로 rayon 작업 분할. 파일 stat 은 작업 내부에서 순차.
-- 메모리: 노드는 재귀적으로 만들어 즉시 합친 뒤 버린다. 경로 문자열은 보관하지 않는다.
+- CLI: 원본 대비 시간과 최대 RSS 가 모두 작을 것. 목표 20MB 이하. `/usr` 약 4MB, `/home` 약 20MB (한계에 가깝다).
+- 병렬: 디렉터리 하나는 한 작업에서 순차로 읽고, 하위 디렉터리는 rayon 으로 나눈다.
+- GUI: 20MB 목표 밖(주인 확인)이지만 최대한 줄인다. `/usr` 스캔 뒤 약 24MB, 조작 뒤 약 26MB.
+  OpenGL(eframe/glow)은 빈 창이 87MB 였고(Mesa 가 libLLVM 40MB 를 상주시킨다), wgpu 는 112MB 였다.
 
 ## 출력
 
-기본은 사람이 읽는 트리. `--json` 은 같은 트리를 JSON 으로. `--top N` 은 큰 순서대로 N개.
+기본은 1단계 디렉터리 목록. `-t/--tree` 는 들여쓴 트리, `--json` 은 같은 트리를 JSON 으로.
+`--max-depth 0` 은 무제한(기본 출력은 항상 1단계), `-n/--top N` 은 각 디렉터리의 큰 자식 N개.
