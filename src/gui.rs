@@ -46,29 +46,21 @@ struct App {
 }
 
 pub fn run(path: PathBuf, opts: Options) -> Result<(), String> {
-    let (tx, rx) = mpsc::channel();
-    let scan_path = path.clone();
-    std::thread::spawn(move || {
-        let result = rayon::ThreadPoolBuilder::new()
-            .num_threads(crate::SCAN_THREADS)
-            .build()
-            .map_err(std::io::Error::other)
-            .and_then(|pool| pool.install(|| scan::scan(&scan_path, &opts)));
-        let _ = tx.send(result);
-    });
-
     let settings = SoftwareBackendAppConfiguration::new()
         .inner_size(Some(egui::vec2(1000.0, 700.0)))
-        .title(Some(format!("{} — disk_usage", path.display())));
+        .title(Some(format!("{} — disk_usage", path.display())))
+        // 래스터 캐시를 끄면 상주 메모리가 6~10MB 줄고, 1000x700 rings 한 프레임이 약 1.4ms 다
+        .caching(false);
     // 팩토리가 FnMut 라 한 번만 쓰는 값은 Option 으로 꺼낸다
-    let mut init = Some((path, rx));
+    let mut init = Some((path, opts));
     egui_software_backend::run_app_with_software_backend(settings, move |ctx| {
-        let (root_path, rx) = init.take().expect("앱 팩토리는 한 번만 불린다");
+        let (root_path, opts) = init.take().expect("앱 팩토리는 한 번만 불린다");
         install_korean_font(&ctx);
         ctx.set_visuals(egui::Visuals::dark());
+        spawn_cancel_watcher(ctx.clone());
         App {
+            load: Load::Scanning(spawn_scan(root_path.clone(), opts, ctx)),
             root_path,
-            load: Load::Scanning(rx),
             view: View::Treemap,
             focus: Vec::new(),
             search: String::new(),
@@ -77,12 +69,44 @@ pub fn run(path: PathBuf, opts: Options) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// 스캔을 별도 스레드에서 돌리고 끝나면 창을 깨운다.
+fn spawn_scan(
+    path: PathBuf,
+    opts: Options,
+    ctx: egui::Context,
+) -> Receiver<std::io::Result<ScanResult>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = rayon::ThreadPoolBuilder::new()
+            .num_threads(crate::SCAN_THREADS)
+            .build()
+            .map_err(std::io::Error::other)
+            .and_then(|pool| pool.install(|| scan::scan(&path, &opts)));
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// 시그널(`CANCELLED`)이 오면 창을 깨워 닫게 한다.
+/// `request_repaint_after` 는 이 백엔드에서 지연을 무시하고 바로 다시 그려 CPU 를 계속 쓴다.
+fn spawn_cancel_watcher(ctx: egui::Context) {
+    std::thread::spawn(move || {
+        while !crate::CANCELLED.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        ctx.request_repaint();
+    });
+}
+
 /// 파일을 읽기 전용으로 mmap 한다. 쓰는 글리프 쪽 페이지만 상주하므로 글꼴 전체를 힙에
 /// 읽어 들이는 것(한글 글꼴은 약 10MB)보다 메모리를 덜 쓴다. 매핑은 프로세스 끝까지 둔다.
 fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
     use std::os::fd::AsRawFd;
     let file = std::fs::File::open(path).ok()?;
-    let len = usize::try_from(file.metadata().ok()?.len()).ok().filter(|&l| l > 0)?;
+    let len = usize::try_from(file.metadata().ok()?.len())
+        .ok()
+        .filter(|&l| l > 0)?;
     // SAFETY: 길이는 방금 읽은 파일 크기이고 PROT_READ/MAP_PRIVATE 라 쓰기가 없다.
     // 글꼴 파일이 실행 중에 줄어들면 접근이 SIGBUS 가 될 수 있지만, 시스템 글꼴을 가정한다.
     unsafe {
@@ -346,13 +370,6 @@ impl egui_software_backend::App for App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.poll_scan();
-        // 스캔 결과 수신과 시그널(CANCELLED) 확인용 타이머
-        let tick = if matches!(self.load, Load::Scanning(_)) {
-            100
-        } else {
-            500
-        };
-        ui.ctx().request_repaint_after(Duration::from_millis(tick));
 
         // load 를 빌려 쓰는 동안 self 의 다른 필드를 바꾸므로 트리는 잠시 꺼낸다
         let load = std::mem::replace(&mut self.load, Load::Failed(String::new()));

@@ -12,6 +12,6 @@ egui_software_backend = "0.0.3"
 libc = "0.2"
 
 [profile.release]
-lto = true
+lto = false
 codegen-units = 1
 strip = true
