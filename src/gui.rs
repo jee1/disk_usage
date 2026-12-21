@@ -79,6 +79,7 @@ fn spawn_scan(
     std::thread::spawn(move || {
         let result = rayon::ThreadPoolBuilder::new()
             .num_threads(crate::SCAN_THREADS)
+            .stack_size(crate::SCAN_STACK_BYTES)
             .build()
             .map_err(std::io::Error::other)
             .and_then(|pool| pool.install(|| scan::scan(&path, &opts)));
@@ -274,7 +275,7 @@ impl App {
         self.focus.pop();
     }
 
-    fn header(&mut self, ui: &mut egui::Ui, root: &Node) {
+    fn header(&mut self, ui: &mut egui::Ui, root: &Node, unreadable: u64) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::Treemap, "treemap");
             ui.selectable_value(&mut self.view, View::Rings, "rings");
@@ -305,6 +306,12 @@ impl App {
             ui.monospace(names.join(" / "));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(stat_line(focus_node));
+                if unreadable > 0 {
+                    ui.colored_label(
+                        Color32::LIGHT_YELLOW,
+                        format!("읽지 못한 항목 {unreadable}개"),
+                    );
+                }
             });
         });
     }
@@ -385,7 +392,8 @@ impl egui_software_backend::App for App {
                 });
             }
             Load::Ready(result) => {
-                egui::Panel::top("header").show_inside(ui, |ui| self.header(ui, &result.root));
+                egui::Panel::top("header")
+                    .show_inside(ui, |ui| self.header(ui, &result.root, result.unreadable));
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show_inside(ui, |ui| self.chart(ui, &result.root));

@@ -14,6 +14,9 @@ pub static CANCELLED: AtomicBool = AtomicBool::new(false);
 /// rayon 스레드 수. 메모리 20MB 이하 목표 때문에 고정한다.
 const SCAN_THREADS: usize = 5;
 
+/// 스캔 재귀가 깊은 디렉터리에서 기본 2MB 스택을 넘지 않도록 넉넉히 잡는다(가상 메모리만 예약).
+const SCAN_STACK_BYTES: usize = 16 << 20;
+
 extern "C" fn handle_signal(_sig: libc::c_int) {
     CANCELLED.store(true, Ordering::SeqCst);
 }
@@ -78,6 +81,9 @@ fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Parsed, String> {
             "--apparent" => apparent = true,
             "-x" | "--one-filesystem" => one_filesystem = true,
             other if other.starts_with('-') => return Err(format!("알 수 없는 옵션: {other}")),
+            other if path.is_some() => {
+                return Err(format!("경로는 하나만 지정할 수 있습니다: {other}"));
+            }
             other => path = Some(PathBuf::from(other)),
         }
         first = false;
@@ -146,6 +152,7 @@ fn main() {
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(SCAN_THREADS)
+        .stack_size(SCAN_STACK_BYTES)
         .build()
         .expect("rayon 스레드 풀 생성 실패");
     let result = match pool.install(|| scan::scan(&args.path, &opts)) {
@@ -181,6 +188,7 @@ fn main() {
     }
     if result.cancelled {
         eprintln!("중단됨 (스캔 완료분은 출력합니다)");
+        std::process::exit(130);
     }
 }
 
@@ -219,7 +227,7 @@ mod tests {
     #[test]
     fn gui_only_as_first_word() {
         assert!(run_args(&["gui", "/usr"]).gui);
-        assert!(!run_args(&["/usr", "gui"]).gui);
+        assert!(parse(&["/usr", "gui"]).is_err());
     }
 
     #[test]

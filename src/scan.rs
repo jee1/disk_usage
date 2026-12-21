@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -49,6 +49,32 @@ pub fn file_size(meta: &std::fs::Metadata, metric: Metric) -> u64 {
     }
 }
 
+/// 이미 센 하드링크 파일 `(dev, ino)` 별로 아직 못 만난 링크 수. 마지막 링크를 만나면 지워
+/// 집합이 트리 전체 하드링크 수가 아니라 아직 짝을 못 만난 수만큼만 커진다.
+type Seen = Mutex<HashMap<(u64, u64), u64>>;
+
+/// 이 파일의 하드링크를 처음 만났으면 true. 두 번째부터는 false.
+fn first_link(seen: &Seen, meta: &std::fs::Metadata) -> bool {
+    let key = (meta.dev(), meta.ino());
+    let Ok(mut map) = seen.lock() else {
+        return true;
+    };
+    match map.get_mut(&key) {
+        None => {
+            map.insert(key, meta.nlink() - 1);
+            true
+        }
+        Some(left) if *left <= 1 => {
+            map.remove(&key);
+            false
+        }
+        Some(left) => {
+            *left -= 1;
+            false
+        }
+    }
+}
+
 /// 깊이 우선 재귀로 디렉터리 하나를 처리한다. 이름은 호출한 쪽이 채운다.
 /// `depth >= max_depth` 이면 하위 디렉터리를 세되 `children` 은 만들지 않는다.
 fn scan_dir(
@@ -56,7 +82,7 @@ fn scan_dir(
     depth: usize,
     opts: &Options,
     root_dev: u64,
-    seen: &Mutex<HashSet<(u64, u64)>>,
+    seen: &Seen,
     unreadable: &AtomicU64,
 ) -> Node {
     let mut node = Node {
@@ -94,15 +120,9 @@ fn scan_dir(
         };
 
         if ft.is_file() || ft.is_symlink() {
-            // 하드링크 중복 제외: nlink > 1 인 일반 파일만 (dev, ino) 튜플로 검사
-            if ft.is_file() && meta.nlink() > 1 {
-                let first_time = seen
-                    .lock()
-                    .map(|mut s| s.insert((meta.dev(), meta.ino())))
-                    .unwrap_or(true);
-                if !first_time {
-                    continue;
-                }
+            // 하드링크 중복 제외: nlink > 1 인 일반 파일만 (dev, ino) 로 검사한다.
+            if ft.is_file() && meta.nlink() > 1 && !first_link(seen, &meta) {
+                continue;
             }
             let s = file_size(&meta, opts.metric);
             node.size += s;
@@ -163,7 +183,7 @@ pub fn scan(root: &std::path::Path, opts: &Options) -> std::io::Result<ScanResul
     let _ = std::fs::read_dir(root)?;
 
     let root_dev = root_meta.dev();
-    let seen: Mutex<HashSet<(u64, u64)>> = Mutex::new(HashSet::new());
+    let seen: Seen = Mutex::new(HashMap::new());
     let unreadable = AtomicU64::new(0);
 
     let mut root_node = scan_dir(root, 0, opts, root_dev, &seen, &unreadable);
@@ -225,6 +245,24 @@ mod tests {
         let res = scan(&dir, &opts()).unwrap();
         assert_eq!(res.root.size, 100);
         assert_eq!(res.root.file_count, 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hardlink_forgotten_after_last_link() {
+        let dir = temp_dir("hardlink_gc");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_file(&dir.join("f"), 100);
+        std::fs::hard_link(dir.join("f"), dir.join("g")).unwrap();
+        std::fs::hard_link(dir.join("f"), dir.join("h")).unwrap();
+
+        let seen: Seen = Mutex::new(HashMap::new());
+        let meta = std::fs::metadata(dir.join("f")).unwrap();
+        assert!(first_link(&seen, &meta));
+        assert!(!first_link(&seen, &meta));
+        assert!(!first_link(&seen, &meta));
+        assert!(seen.lock().unwrap().is_empty());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
