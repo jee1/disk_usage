@@ -77,6 +77,27 @@ pub fn run(path: PathBuf, opts: Options) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// 파일을 읽기 전용으로 mmap 한다. 쓰는 글리프 쪽 페이지만 상주하므로 글꼴 전체를 힙에
+/// 읽어 들이는 것(한글 글꼴은 약 10MB)보다 메모리를 덜 쓴다. 매핑은 프로세스 끝까지 둔다.
+fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(path).ok()?;
+    let len = usize::try_from(file.metadata().ok()?.len()).ok().filter(|&l| l > 0)?;
+    // SAFETY: 길이는 방금 읽은 파일 크기이고 PROT_READ/MAP_PRIVATE 라 쓰기가 없다.
+    // 글꼴 파일이 실행 중에 줄어들면 접근이 SIGBUS 가 될 수 있지만, 시스템 글꼴을 가정한다.
+    unsafe {
+        let ptr = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        );
+        (ptr != libc::MAP_FAILED).then(|| std::slice::from_raw_parts(ptr as *const u8, len))
+    }
+}
+
 /// egui 기본 글꼴에는 한글이 없다. fontconfig 가 고른 한글 글꼴을 뒤쪽 대체 글꼴로 붙인다.
 fn install_korean_font(ctx: &egui::Context) {
     let bytes = std::process::Command::new("fc-match")
@@ -85,7 +106,7 @@ fn install_korean_font(ctx: &egui::Context) {
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|p| std::fs::read(p.trim()).ok());
+        .and_then(|p| map_file(std::path::Path::new(p.trim())));
     let Some(bytes) = bytes else {
         eprintln!("한글 글꼴을 찾지 못했습니다(fc-match). 한글 이름이 깨져 보일 수 있습니다");
         return;
@@ -93,7 +114,7 @@ fn install_korean_font(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "ko".into(),
-        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        std::sync::Arc::new(egui::FontData::from_static(bytes)),
     );
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         if let Some(list) = fonts.families.get_mut(&family) {
