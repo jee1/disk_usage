@@ -1,168 +1,149 @@
 mod gui;
+mod layout;
+mod output;
 mod scan;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Ctrl-C / SIGTERM 수신 여부. 시그널 핸들러에서 직접 설정하고
 /// scan 워커들이 폴링한다.
 pub static CANCELLED: AtomicBool = AtomicBool::new(false);
 
+/// rayon 스레드 수. 메모리 20MB 이하 목표 때문에 고정한다.
+const SCAN_THREADS: usize = 5;
+
 extern "C" fn handle_signal(_sig: libc::c_int) {
     CANCELLED.store(true, Ordering::SeqCst);
 }
 
+const USAGE: &str = "\
+disk_usage — Baobab 대체 디스크 사용량 분석기
+
+사용법: disk_usage [gui] <경로> [옵션]
+
+옵션:
+  --json                JSON 출력
+  -t, --tree            트리 구조 출력
+  --max-depth <n>       최대 깊이 (0=무제한, 기본: 평면 출력 1, 트리/JSON/GUI 무제한)
+  -n, --top <n>         각 디렉터리에서 큰 자식 n개만 표시 (0=전부)
+  --apparent            apparent(보이는) 크기 사용
+  -x, --one-filesystem  같은 파일시스템만 스캔
+  -h, --help            도움말 표시
+
+gui 서브커맨드는 treemap/rings 차트를 네이티브 창으로 연다.";
+
+struct Args {
+    gui: bool,
+    path: PathBuf,
+    json: bool,
+    tree: bool,
+    max_depth: Option<usize>,
+    top: usize,
+    apparent: bool,
+    one_filesystem: bool,
+}
+
+enum Parsed {
+    Run(Args),
+    Help,
+}
+
+fn parse_args<I: Iterator<Item = String>>(mut it: I) -> Result<Parsed, String> {
+    let mut gui = false;
+    let mut path: Option<PathBuf> = None;
+    let mut json = false;
+    let mut tree = false;
+    let mut max_depth = None;
+    let mut top = 0;
+    let mut apparent = false;
+    let mut one_filesystem = false;
+    let mut first = true;
+
+    let mut number = |flag: &str, it: &mut I| -> Result<usize, String> {
+        it.next()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("{flag} 에는 0 이상의 정수가 필요합니다"))
+    };
+
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "gui" if first => gui = true,
+            "-h" | "--help" => return Ok(Parsed::Help),
+            "--json" => json = true,
+            "-t" | "--tree" => tree = true,
+            "--max-depth" => max_depth = Some(number("--max-depth", &mut it)?),
+            "-n" | "--top" => top = number("--top", &mut it)?,
+            "--apparent" => apparent = true,
+            "-x" | "--one-filesystem" => one_filesystem = true,
+            other if other.starts_with('-') => return Err(format!("알 수 없는 옵션: {other}")),
+            other => path = Some(PathBuf::from(other)),
+        }
+        first = false;
+    }
+
+    let path = path.ok_or("경로를 지정하세요. --help 참조.")?;
+    Ok(Parsed::Run(Args { gui, path, json, tree, max_depth, top, apparent, one_filesystem }))
+}
+
 fn main() {
-    // 시그널 핸들러 설치 (SA_RESTART 없음: 차단된 syscall 은 EINTR 로 깨어난다)
+    // SA_RESTART 없음: 차단된 syscall 은 EINTR 로 깨어난다
     unsafe {
         libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, handle_signal as *const () as libc::sighandler_t);
     }
 
-    let args: Vec<String> = std::env::args().collect();
-
-    if args.len() < 2 {
-        eprintln!("사용법: {} <경로> [옵션]", args.get(0).unwrap_or(&String::from("disk_usage")));
-        eprintln!("옵션: --help, --json, --tree, --max-depth <n>, --top <n>, --apparent, --one-filesystem");
-        eprintln!("GUI:  {} gui <경로> [--port <n>] [--no-open]", args.get(0).unwrap_or(&String::from("disk_usage")));
-        std::process::exit(1);
-    }
-
-    // gui 서브커맨드: 인자 파싱을 gui 로 위임
-    if args[1] == "gui" {
-        let mut path = None;
-        let mut port: u16 = 8765;
-        let mut open_browser = true;
-        let mut max_depth: usize = 0;
-        let mut top: usize = 0;
-        let mut apparent = false;
-        let mut one_fs = false;
-        let mut i = 2;
-        while i < args.len() {
-            match args[i].as_str() {
-                "--port" => {
-                    i += 1;
-                    port = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(8765);
-                }
-                "--no-open" => open_browser = false,
-                "--max-depth" => {
-                    i += 1;
-                    max_depth = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0);
-                }
-                "-n" | "--top" => {
-                    i += 1;
-                    top = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0);
-                }
-                "--apparent" => apparent = true,
-                "-x" | "--one-filesystem" => one_fs = true,
-                other => {
-                    if other.starts_with('-') {
-                        eprintln!("알 수 없는 옵션: {}", other);
-                        std::process::exit(1);
-                    }
-                    path = Some(other.to_string());
-                }
-            }
-            i += 1;
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(Parsed::Run(a)) => a,
+        Ok(Parsed::Help) => {
+            println!("{USAGE}");
+            return;
         }
-        let path = match path {
-            Some(p) => p,
-            None => {
-                eprintln!("경로를 지정하세요. 예: {} gui /home", args.get(0).unwrap_or(&String::from("disk_usage")));
-                std::process::exit(1);
-            }
-        };
-        let opts = scan::Options {
-            max_depth,
-            one_filesystem: one_fs,
-            metric: if apparent { scan::Metric::Apparent } else { scan::Metric::Allocated },
-            top,
-        };
-        gui::run(&path, &opts, port, open_browser);
-        return;
-    }
-
-    let mut path = None;
-    let mut json = false;
-    let mut tree = false;
-    let mut max_depth: usize = 0;
-    let mut top: usize = 0;
-    let mut apparent = false;
-    let mut one_fs = false;
-
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--help" | "-h" => {
-                println!("disk_usage — Baobab 대체 디스크 사용량 분석기\n");
-                println!("사용법: {} <경로> [옵션]", args.get(0).unwrap_or(&String::from("disk_usage")));
-                println!("\n옵션:");
-                println!("  --json              JSON 출력");
-                println!("  -t, --tree          트리 구조 출력");
-                println!("  --max-depth <n>     최대 깊이 (0=무제한)");
-                println!("  -n, --top <n>       상위 n개만 표시");
-                println!("  --apparent          aparent(보이는) 크기 사용");
-                println!("  -x, --one-filesystem  같은 파일시스템만 스캔");
-                println!("  -h, --help          도우미 표시");
-                println!("\nGUI:");
-                println!("  {} gui <경로> [--port <n>] [--no-open]", args.get(0).unwrap_or(&String::from("disk_usage")));
-                println!("  treemap/rings 차트를 브라우저로 엽니다 (기본 포트 8765)");
-                std::process::exit(0);
-            }
-            "--json" => json = true,
-            "-t" | "--tree" => tree = true,
-            "--max-depth" => {
-                i += 1;
-                max_depth = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0);
-            }
-            "-n" | "--top" => {
-                i += 1;
-                top = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(0);
-            }
-            "--apparent" => apparent = true,
-            "-x" | "--one-filesystem" => one_fs = true,
-            other => {
-                if other.starts_with('-') {
-                    eprintln!("알 수 없는 옵션: {}", other);
-                    std::process::exit(1);
-                }
-                path = Some(other.to_string());
-            }
-        }
-        i += 1;
-    }
-
-    let path = match path {
-        Some(p) => p,
-        None => {
-            eprintln!("경로를 지정하세요. --help 참조.");
+        Err(msg) => {
+            eprintln!("{msg}\n\n{USAGE}");
             std::process::exit(1);
         }
     };
 
-    // 메모리 20MB 이하: rayon 스레드 수 5로 고정
-    // (set_var 는 rayon 이 이미 초기화된 뒤라 효과가 없음 → ThreadPoolBuilder 로 직접 빌드)
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(5)
-        .build()
-        .expect("rayon 스레드 풀 생성 실패");
-
+    let flat = !args.gui && !args.json && !args.tree;
     let opts = scan::Options {
-        max_depth,
-        one_filesystem: one_fs,
-        metric: if apparent { scan::Metric::Apparent } else { scan::Metric::Allocated },
-        top,
+        max_depth: if flat { 1 } else { args.max_depth.unwrap_or(0) },
+        one_filesystem: args.one_filesystem,
+        metric: if args.apparent { scan::Metric::Apparent } else { scan::Metric::Allocated },
+        top: args.top,
     };
 
-    let result = pool.install(|| scan::scan(&path, &opts));
-
-    if json {
-        scan::print_json(&result.root);
-    } else if tree {
-        scan::print_tree(&result.root, 0, opts.max_depth);
-    } else {
-        scan::print_flat(&result.root);
+    if args.gui {
+        if let Err(e) = gui::run(args.path, opts) {
+            eprintln!("GUI 실패: {e}");
+            std::process::exit(1);
+        }
+        return;
     }
 
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(SCAN_THREADS)
+        .build()
+        .expect("rayon 스레드 풀 생성 실패");
+    let result = match pool.install(|| scan::scan(&args.path, &opts)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{}: {e}", args.path.display());
+            std::process::exit(1);
+        }
+    };
+
+    if args.json {
+        output::print_json(&result.root);
+    } else if args.tree {
+        output::print_tree(&result.root);
+    } else {
+        output::print_flat(&result.root);
+    }
+
+    if result.unreadable > 0 {
+        eprintln!("읽지 못한 항목 {}개", result.unreadable);
+    }
     if result.cancelled {
         eprintln!("중단됨 (스캔 완료분은 출력합니다)");
     }
