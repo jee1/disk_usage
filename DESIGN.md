@@ -36,7 +36,7 @@ Node {
 | `baobab_scanner_get_total_size`, `get_total_elements` | `Node::size`, `Node::file_count` |
 | `set_show_allocated_size` | `--apparent` / 기본 allocated |
 | `baobab_folder_display_*`, treeview | `--tree` 텍스트 트리 출력 |
-| treemap / rings chart | `gui` 서브커맨드: egui/eframe 네이티브 창 (`gui.rs` 그리기, `layout.rs` 배치 계산) |
+| treemap / rings chart | `gui` 서브커맨드: egui 네이티브 창(CPU 렌더링) (`gui.rs` 그리기, `layout.rs` 배치 계산) |
 | `baobab_location_*`, `queue_query_fs_usage`, `statfs` | 없음 (`--fs-usage` 는 구현하지 않았다) |
 | `-a/--all-file-systems` | `-x/--one-filesystem` (다른 마운트 건너뛰기, 방향은 반대) |
 | recent files, D-Bus, drag-drop | 없음 |
@@ -46,15 +46,15 @@ Node {
 - `scan.rs`: 디렉터리 스캔. `Node` 트리를 만든다. 출력과 화면을 모른다.
 - `output.rs`: `Node` 를 텍스트, 트리, JSON 으로 쓴다 (`io::Write` 로).
 - `layout.rs`: squarified treemap 과 rings 부채꼴 배치. egui 에 의존하지 않는 순수 함수.
-- `gui.rs`: eframe 앱. 스캔 스레드, 드릴다운, 검색, 그리기.
+- `gui.rs`: egui 앱(`egui_software_backend`). 스캔 스레드, 드릴다운, 검색, 그리기.
 - `main.rs`: 인자 파싱, 신호 처리, rayon 풀(5개) 생성.
 
 ## 성능 목표
 
 - CLI: 원본 대비 시간과 최대 RSS 가 모두 작을 것. 목표 20MB 이하. `/usr` 약 4MB, `/home` 약 20MB (한계에 가깝다).
 - 병렬: 디렉터리 하나는 한 작업에서 순차로 읽고, 하위 디렉터리는 rayon 으로 나눈다.
-- GUI: 20MB 목표 밖이다(주인 결정 대기). egui 의 OpenGL 경로만으로 빈 창이 약 87MB, `/usr` 스캔 후 약 110MB 다.
-  소프트웨어 렌더링 창(minifb, softbuffer 계열)은 시험하지 않았다.
+- GUI: 20MB 목표 밖(주인 확인)이지만 최대한 줄인다. `/usr` 스캔 뒤 약 24MB, 조작 뒤 약 26MB.
+  OpenGL(eframe/glow)은 빈 창이 87MB 였고(Mesa 가 libLLVM 40MB 를 상주시킨다), wgpu 는 112MB 였다.
 
 ## 출력
 

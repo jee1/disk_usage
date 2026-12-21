@@ -8,7 +8,7 @@ Baobab(GNOME 디스크 사용량 분석기)를 Rust로 재구현한 CLI 도구�
 - **낮은 메모리 사용**: `--max-depth` 아래는 노드를 만들지 않고 크기만 합산
 - **하드링크 감지**: `nlink > 1` 인 파일만 `(dev, inode)` 로 중복 제거
 - **다양한 출력 형식**: 텍스트, 트리 구조, JSON
-- **GUI**: treemap / rings 차트를 네이티브 창(egui/eframe)에서 (Baobab 스타일)
+- **GUI**: treemap / rings 차트를 네이티브 창(egui, CPU 렌더링)에서 (Baobab 스타일)
 - **Ctrl-C 안전**: SIGINT/SIGTERM 신호 처리 및 우아한 종료
 
 ## 빌드
@@ -80,8 +80,9 @@ cargo build --release
 상단에 경로(breadcrumb)와 현재 디렉터리의 크기, 파일 수, 하위 디렉터리 수가 표시된다.
 한글 이름은 fontconfig(`fc-match :lang=ko`)가 고른 글꼴로 그린다.
 
-빌드에는 X11 개발 환경(libxkbcommon, libGL 또는 EGL)이 필요하다. Wayland 세션에서는 XWayland 로 뜬다. Wayland 직결은
-빌드 옵션에서 뺐다(`Cargo.toml` 의 eframe features).
+OpenGL 이나 GPU 를 쓰지 않고 `egui_software_backend` 로 CPU 에서 그린다(창은 winit,
+화면 버퍼는 softbuffer). 빌드에 시스템 개발 패키지가 필요 없고, 실행 파일은 libc 만 링크한다.
+X11 과 Wayland 모두 winit 이 다룬다(X11 에서 확인했다).
 
 ```bash
 ./target/release/disk_usage gui /usr
@@ -89,22 +90,24 @@ cargo build --release
 
 ## 성능
 
-20MB 이하 목표는 CLI 스캔에만 해당한다. GUI 는 목표 밖이다(주인 결정 대기).
+메모리 목표는 CLI 20MB 이하, GUI 는 목표 밖이지만 실측으로 적는다.
 
 22코어 시스템, 파일 캐시가 데워진 상태의 최대 RSS:
 
 | 모드 | 대상 | 최대 RSS | 시간 |
 |------|------|----------|------|
-| CLI 기본 출력 | `/usr` (약 50만 파일) | 약 4.1MB | 약 0.15초 |
-| CLI `--json` (전체 트리) | `/usr` | 약 12.6MB | 약 0.18초 |
-| CLI 기본 출력 | `/home` (읽지 못한 항목 32개) | 약 19.9MB | 약 12초 |
-| `gui` (스캔 끝난 뒤) | `/usr` | 약 110MB, 조작 중 약 113MB | |
-| 빈 egui 창 (참고) | 없음 | 약 87MB | |
+| CLI 기본 출력 | `/usr` (약 50만 파일) | 약 5.5MB | 약 0.18초 |
+| CLI 기본 출력 | `/home` (읽지 못한 항목 32개) | 약 19.8MB | 약 12~16초 |
+| `gui` | `/usr` 스캔 뒤 | 약 24.4MB | |
+| `gui` | `/usr`, rings 조작 뒤 | 약 25.6MB | |
+| `gui` | 작은 디렉터리(차트 거의 없음) | 약 15MB | |
 
-GUI 가 늘리는 양의 대부분은 egui 의 OpenGL 렌더링 경로(드라이버와 창 시스템)가 들여오는
-고정 비용이다. 빈 창만으로 87MB 다. 스캔 트리가 더하는 양은 약 23MB 다.
-이전 웹 방식의 서버 프로세스는 약 24MB 였지만 브라우저 메모리는 따로 들었다.
-스캔 스레드는 rayon 5개로 고정한다. 바이너리는 약 0.86MB 에서 약 10.5MB 로 커졌다(egui 포함).
+GUI 메모리는 렌더링 방식이 좌우했다. OpenGL 경로(eframe + glow)는 Mesa 가 libLLVM 을
+끌어와 빈 창이 87MB, `/usr` 조작 뒤 113MB 였다. wgpu 는 빈 창이 112MB 라 더 나빴다.
+CPU 렌더링으로 바꾸고, 한글 글꼴을 mmap 으로 읽고(약 25MB 절감), 래스터 캐시를 끄면서
+(6~10MB 절감) 25MB 대가 됐다. 스캔 트리 자체는 이 구간에서 1MB 미만만 차지한다
+(1/10000 미만 노드를 버려 시험했을 때 0.4MB 차이). 스캔 스레드는 rayon 5개로 고정한다.
+바이너리는 `lto`, `strip` 으로 약 7.4MB 다(이전 웹 방식은 0.86MB).
 
 ## 설계
 
