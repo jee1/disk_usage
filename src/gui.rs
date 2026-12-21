@@ -1,4 +1,7 @@
-//! 네이티브 GUI (egui/eframe). treemap / rings 차트를 그린다.
+//! 네이티브 GUI (egui + CPU 소프트웨어 렌더링). treemap / rings 차트를 그린다.
+//!
+//! OpenGL 경로(eframe/glow)는 Mesa 가 libLLVM 을 끌어와 빈 창이 87MB 였다.
+//! `egui_software_backend` 는 GL 없이 CPU 로 그려 빈 창이 약 17MB 다.
 //!
 //! 스캔은 별도 스레드에서 돌고(`scan::scan`, rayon 풀 `SCAN_THREADS` 개), 창은 바로 뜬다.
 //! 결과 트리는 `focus`(루트부터의 자식 인덱스 경로)로 드릴다운한다.
@@ -8,9 +11,11 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use eframe::egui::{
+use egui::{
     self, epaint::TextShape, Align2, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Vec2,
 };
+
+use egui_software_backend::{SoftwareBackend, SoftwareBackendAppConfiguration};
 
 use crate::layout;
 use crate::output::human_size;
@@ -52,28 +57,23 @@ pub fn run(path: PathBuf, opts: Options) -> Result<(), String> {
         let _ = tx.send(result);
     });
 
-    let title = format!("{} — disk_usage", path.display());
-    let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1000.0, 700.0])
-            .with_title(title),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "disk_usage",
-        native,
-        Box::new(move |cc| {
-            install_korean_font(&cc.egui_ctx);
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(App {
-                root_path: path,
-                load: Load::Scanning(rx),
-                view: View::Treemap,
-                focus: Vec::new(),
-                search: String::new(),
-            }))
-        }),
-    )
+    let settings = SoftwareBackendAppConfiguration::new()
+        .inner_size(Some(egui::vec2(1000.0, 700.0)))
+        .title(Some(format!("{} — disk_usage", path.display())));
+    // 팩토리가 FnMut 라 한 번만 쓰는 값은 Option 으로 꺼낸다
+    let mut init = Some((path, rx));
+    egui_software_backend::run_app_with_software_backend(settings, move |ctx| {
+        let (root_path, rx) = init.take().expect("앱 팩토리는 한 번만 불린다");
+        install_korean_font(&ctx);
+        ctx.set_visuals(egui::Visuals::dark());
+        App {
+            root_path,
+            load: Load::Scanning(rx),
+            view: View::Treemap,
+            focus: Vec::new(),
+            search: String::new(),
+        }
+    })
     .map_err(|e| e.to_string())
 }
 
@@ -319,8 +319,8 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl egui_software_backend::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _backend: &mut SoftwareBackend) {
         if crate::CANCELLED.load(Ordering::Relaxed) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -347,10 +347,10 @@ impl eframe::App for App {
                 });
             }
             Load::Ready(result) => {
-                egui::Panel::top("header").show(ui, |ui| self.header(ui, &result.root));
+                egui::Panel::top("header").show_inside(ui, |ui| self.header(ui, &result.root));
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
-                    .show(ui, |ui| self.chart(ui, &result.root));
+                    .show_inside(ui, |ui| self.chart(ui, &result.root));
             }
         }
         self.load = load;
@@ -358,7 +358,7 @@ impl eframe::App for App {
 }
 
 fn stroke_bg() -> Stroke {
-    Stroke::new(1.0, BG)
+    Stroke::new(1.0_f32, BG)
 }
 
 fn draw_treemap<'a>(
