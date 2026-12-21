@@ -4,11 +4,11 @@ Baobab(GNOME 디스크 사용량 분석기)를 Rust로 재구현한 CLI 도구�
 
 ## 특징
 
-- **빠른 스캔**: rayon 기반 병렬 파일 시스템 순회
-- **낮은 메모리 사용**: 평면 스캔 방식으로 트리 구조 메모리 overhead 최소화
-- **하드링크 감지**: `(dev, inode)` 기반 중복 제거
+- **빠른 스캔**: rayon 5개 스레드로 디렉터리 단위 병렬 순회
+- **낮은 메모리 사용**: `--max-depth` 아래는 노드를 만들지 않고 크기만 합산
+- **하드링크 감지**: `nlink > 1` 인 파일만 `(dev, inode)` 로 중복 제거
 - **다양한 출력 형식**: 텍스트, 트리 구조, JSON
-- **GUI**: treemap / rings 차트를 브라우저에서 (Baobab 스타일)
+- **GUI**: treemap / rings 차트를 네이티브 창(egui/eframe)에서 (Baobab 스타일)
 - **Ctrl-C 안전**: SIGINT/SIGTERM 신호 처리 및 우아한 종료
 
 ## 빌드
@@ -29,9 +29,9 @@ cargo build --release
 |------|------|
 | `--json` | JSON 출력 형식 |
 | `-t, --tree` | 트리 구조 출력 |
-| `--max-depth <n>` | 최대 깊이 제한 (0=무제한) |
-| `-n, --top <n>` | 상위 n개만 표시 |
-| `--apparent` | aparent(보이는) 크기 사용 |
+| `--max-depth <n>` | 최대 깊이 제한 (0=무제한). 기본 출력은 1, `--tree`/`--json` 은 무제한 |
+| `-n, --top <n>` | 각 디렉터리에서 큰 자식 n개만 표시 (0=전부) |
+| `--apparent` | apparent(보이는) 크기 사용 |
 | `-x, --one-filesystem` | 같은 파일시스템만 스캔 |
 | `-h, --help` | 도우미 표시 |
 
@@ -59,48 +59,64 @@ cargo build --release
 
 ## GUI
 
-CLI와 같은 바이너리의 `gui` 서브커맨드로 treemap / rings 차트를 브라우저에 띄운다.
-별도 설치물 없이 `127.0.0.1` 로컬 웹 서버를 열고 기본 브라우저로 페이지를 연다.
+같은 바이너리의 `gui` 서브커맨드가 treemap / rings 차트를 네이티브 창으로 연다.
+웹 서버나 브라우저는 쓰지 않는다. 창은 바로 뜨고 스캔은 백그라운드 스레드에서 돈다.
 
 ```bash
 ./target/release/disk_usage gui <경로> [옵션]
 ```
 
-| 옵션 | 설명 |
-|------|------|
-| `--port <n>` | 대기 포트 (기본 8765) |
-| `--no-open` | 브라우저 자동 실행 생략 |
-| `--max-depth <n>` | 최대 깊이 제한 (0=무제한) |
-| `-n, --top <n>` | 자식 중 상위 n개만 표시 |
-| `--apparent` | aparent(보이는) 크기 사용 |
-| `-x, --one-filesystem` | 같은 파일시스템만 스캔 |
+옵션은 CLI 와 같다(`--max-depth`, `-n/--top`, `--apparent`, `-x`). 이전 웹 방식의
+`--port`, `--no-open` 은 없어졌다.
 
-페이지에서 블록에 마우스를 올리면 크기와 파일 수가 표시되고, 클릭하면 그 디렉터리로
-들어간다. 우클릭이나 ↑ 버튼으로 위로 돌아간다. 이름 검색창은 가장 큰 일치 항목으로
-이동한다.
+| 조작 | 동작 |
+|------|------|
+| treemap / rings 버튼 | 차트 종류 전환 |
+| 블록 위로 마우스 | 경로, 크기, 파일 수, 하위 디렉터리 수 툴팁 |
+| 클릭 | 그 디렉터리로 들어감 |
+| 우클릭, ↑ 버튼 | 한 단계 위로 |
+| 검색창 | 현재 디렉터리 아래에서 이름이 일치하는 가장 큰 항목으로 이동. 비우면 루트로 복귀 |
+
+상단에 경로(breadcrumb)와 현재 디렉터리의 크기, 파일 수, 하위 디렉터리 수가 표시된다.
+한글 이름은 fontconfig(`fc-match :lang=ko`)가 고른 글꼴로 그린다.
+
+빌드에는 X11 개발 환경(libxkbcommon, libGL 또는 EGL)이 필요하다. Wayland 세션에서는 XWayland 로 뜬다. Wayland 직결은
+빌드 옵션에서 뺐다(`Cargo.toml` 의 eframe features).
 
 ```bash
-# 예: /usr 스캔 GUI (자동으로 브라우저가 열린다)
 ./target/release/disk_usage gui /usr
-
-# 예: 다른 포트, 브라우저 수동 실행
-./target/release/disk_usage gui /usr --port 9000 --no-open
 ```
 
 ## 성능
 
-- **메모리 사용량**: `/usr` 스캔 시 약 9MB 피크 RSS
-- **속도**: `/usr` 스캔 약 0.9초 (22 코어 시스템 기준)
-- **스레드 수**: rayon 5개 스레드 고정 (디스크 I/O 병목 고려)
+`/usr`(약 50만 파일) 스캔, 22코어 시스템, 파일 캐시가 데워진 상태에서 측정:
+
+| 모드 | 최대 RSS | 시간 |
+|------|----------|------|
+| CLI 기본 출력 | 약 4MB | 약 0.15초 |
+| CLI `--json` (전체 트리) | 약 12.6MB | 약 0.18초 |
+| `gui` (스캔 끝난 뒤) | 약 106MB | |
+| 빈 egui 창 (참고) | 약 87MB | |
+
+GUI 는 20MB 목표를 넘는다. 늘어나는 양의 대부분은 OpenGL 드라이버와 창 시스템이
+들여오는 고정 비용이고, 스캔 트리가 더하는 양은 약 19MB 다. 스캔 스레드는 rayon 5개로
+고정한다.
 
 ## 설계
 
 DESIGN.md를 참고하세요. 주요 설계 결정사항:
 
-- 평면 스캔 후 트리 재구성으로 메모리 사용량 최소화
-- 하드링크는 FNV-1a 64-bit 해시로 dedup
-- SIGINT/SIGTERM 신호 처리로 우아한 종료
-- rayon 스레드 풀 5개로 제한 (과도한 메모리 사용 방지)
+- 디렉터리 하나당 재귀 한 번, 하위 디렉터리는 rayon `par_iter` 로 병렬 처리
+- 하드링크는 `nlink > 1` 인 파일만 `(dev, ino)` 튜플 집합으로 dedup
+- SIGINT/SIGTERM 신호 처리로 우아한 종료 (GUI 는 창을 닫는다)
+- rayon 스레드 풀 5개로 제한
+
+## 시험
+
+```bash
+cargo test
+cargo clippy --all-targets
+```
 
 ## 라이선스
 

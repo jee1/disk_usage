@@ -480,3 +480,55 @@ fn paint_segment(
     outer.extend(inner.into_iter().rev());
     outer
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(name: &str, size: u64, children: Vec<Node>) -> Node {
+        Node { name: name.into(), size, self_size: 0, file_count: 0, children }
+    }
+
+    fn tree() -> Node {
+        n("r", 10, vec![
+            n("Big", 6, vec![n("big-leaf", 5, vec![])]),
+            n("other", 4, vec![n("BIG-small", 1, vec![])]),
+        ])
+    }
+
+    #[test]
+    fn search_picks_largest_case_insensitive_match() {
+        let t = tree();
+        let mut best = None;
+        find_largest(&t, "big", &mut Vec::new(), &mut best);
+        assert_eq!(best.map(|(_, p)| p), Some(vec![0]));
+    }
+
+    #[test]
+    fn path_to_roundtrips_with_node_at() {
+        let t = tree();
+        let target = &t.children[1].children[0];
+        let mut p = Vec::new();
+        assert!(path_to(&t, target, &mut p));
+        assert_eq!(p, vec![1, 0]);
+        assert!(std::ptr::eq(node_at(&t, &p), target));
+    }
+
+    #[test]
+    fn hue_is_stable_and_in_range() {
+        assert_eq!(hash_hue("lib"), hash_hue("lib"));
+        assert!(hash_hue("한글 이름") < 360.0);
+    }
+
+    #[test]
+    fn hsl_primary_colors() {
+        assert_eq!(hsl(0.0, 1.0, 0.5), Color32::from_rgb(255, 0, 0));
+        assert_eq!(hsl(120.0, 1.0, 0.5), Color32::from_rgb(0, 255, 0));
+    }
+
+    #[test]
+    fn long_labels_are_truncated_by_chars() {
+        assert_eq!(truncate_label("abcdef", 4), "abc…");
+        assert_eq!(truncate_label("가나다", 4), "가나다");
+    }
+}

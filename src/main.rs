@@ -3,6 +3,7 @@ mod layout;
 mod output;
 mod scan;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -133,12 +134,24 @@ fn main() {
         }
     };
 
-    if args.json {
-        output::print_json(&result.root);
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let written = if args.json {
+        output::print_json(&mut out, &result.root)
     } else if args.tree {
-        output::print_tree(&result.root);
+        output::print_tree(&mut out, &result.root)
     } else {
-        output::print_flat(&result.root);
+        output::print_flat(&mut out, &result.root)
+    }
+    .and_then(|()| out.flush());
+    match written {
+        Ok(()) => {}
+        // `| head` 처럼 읽는 쪽이 먼저 닫은 경우는 오류가 아니다
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return,
+        Err(e) => {
+            eprintln!("출력 실패: {e}");
+            std::process::exit(1);
+        }
     }
 
     if result.unreadable > 0 {
@@ -146,5 +159,48 @@ fn main() {
     }
     if result.cancelled {
         eprintln!("중단됨 (스캔 완료분은 출력합니다)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Parsed, String> {
+        parse_args(args.iter().map(|s| s.to_string()))
+    }
+
+    fn run_args(args: &[&str]) -> Args {
+        match parse(args) {
+            Ok(Parsed::Run(a)) => a,
+            _ => panic!("Run 이어야 한다"),
+        }
+    }
+
+    #[test]
+    fn parses_path_and_flags() {
+        let a = run_args(&["/usr", "--json", "-n", "3", "--max-depth", "2", "-x", "--apparent"]);
+        assert!(!a.gui && a.json && a.apparent && a.one_filesystem);
+        assert_eq!((a.top, a.max_depth), (3, Some(2)));
+        assert_eq!(a.path, PathBuf::from("/usr"));
+    }
+
+    #[test]
+    fn gui_only_as_first_word() {
+        assert!(run_args(&["gui", "/usr"]).gui);
+        assert!(!run_args(&["/usr", "gui"]).gui);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert!(parse(&["--bogus", "/usr"]).is_err());
+        assert!(parse(&["/usr", "--top", "abc"]).is_err());
+        assert!(parse(&["/usr", "--max-depth"]).is_err());
+        assert!(parse(&[]).is_err());
+    }
+
+    #[test]
+    fn help_wins() {
+        assert!(matches!(parse(&["gui", "--help"]), Ok(Parsed::Help)));
     }
 }
