@@ -8,11 +8,11 @@
 
 **Treemap**: 블록이 클수록 큰 디렉터리입니다.
 
-![예시 폴더의 treemap 화면. assets 블록에 툴팁이 떠 있다](docs/images/treemap.png)
+![예시 폴더의 treemap 화면. assets 블록에 툴팁이 뜬 모습](docs/images/treemap.png)
 
 **Rings**: 바깥 고리로 갈수록 한 단계 더 깊은 디렉터리입니다.
 
-![같은 폴더의 rings 화면. assets/video 조각에 툴팁이 떠 있다](docs/images/rings.png)
+![같은 폴더의 rings 화면. assets/video 조각에 툴팁이 뜬 모습](docs/images/rings.png)
 
 ## 특징
 
@@ -30,7 +30,7 @@
 | --- | --- |
 | Linux x86_64(glibc), 명령줄 | 확인함 |
 | Linux x86_64, X11 창 | 확인함 |
-| Linux x86_64, Wayland 창 | 중첩 Muffin 세션에서 창이 뜨고 그려지는 것만 확인함 |
+| Linux x86_64, Wayland 창 | 중첩 Muffin 세션에서 창이 뜨고 그려지는지만 확인함 |
 | 일반 GNOME, KDE Wayland 세션 | 확인 못 함 |
 | 터치 입력, 실제 입력기의 한글 조합 | 구현했으나 실제 기기에서 확인 못 함 |
 | 다른 CPU 아키텍처, musl | 확인 못 함 |
@@ -56,8 +56,8 @@ cargo build --release --locked
 cargo install --path . --locked
 ```
 
-창은 시작할 때 X11 이나 Wayland 클라이언트 라이브러리를 불러옵니다. Linux 데스크톱에는 보통 들어
-있습니다. 한글 이름은 fontconfig(`fc-match`)가 고른 한글 글꼴로 그립니다.
+창은 시작할 때 X11 이나 Wayland 클라이언트 라이브러리를 불러옵니다. Linux 데스크톱에는 보통
+설치돼 있습니다. 한글 이름은 fontconfig(`fc-match`)가 고른 한글 글꼴로 그립니다.
 
 ## 사용법
 

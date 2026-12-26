@@ -17,8 +17,10 @@ The font files are not stored in this repository.
 | [Noto Emoji](https://github.com/googlefonts/noto-emoji) 1.05 | Copyright 2013 Google Inc. All Rights Reserved. Noto is a trademark of Google Inc. | [SIL Open Font License 1.1](licenses/NotoEmoji-OFL-1.1.txt) |
 | [emoji-icon-font](https://github.com/jslegers/emoji-icon-font) 1.1 | Copyright (c) 2014 John Slegers | [MIT](licenses/emoji-icon-font-MIT.txt) |
 
-The license files are copies of the texts published by each font's distributor. For Noto Emoji, the
-copyright line in the license file (Google LLC) differs from the one inside the font (Google Inc.).
+The Ubuntu Light and emoji-icon-font texts are copies of the files in the `epaint_default_fonts` crate
+and were checked against the original projects. The Hack text comes from the Hack repository, and the Noto
+Emoji text from [Google Fonts](https://github.com/google/fonts/tree/main/ofl/notoemoji), where the copyright
+line (Google LLC) differs from the one inside the font (Google Inc.).
 
 The Korean font used for Hangul names is read from the system at run time and is not embedded.
 
