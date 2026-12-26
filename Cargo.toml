@@ -2,6 +2,10 @@
 name = "disk_usage"
 version = "0.1.0"
 edition = "2021"
+description = "Disk usage analyzer for Linux with a parallel scanner, text/tree/JSON output and a native treemap and rings GUI"
+license = "MIT"
+repository = "https://github.com/jee1/disk_usage"
+readme = "README.md"
 
 [dependencies]
 rayon = "1"

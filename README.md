@@ -1,131 +1,202 @@
 # disk_usage
 
-Baobab(GNOME 디스크 사용량 분석기)를 Rust로 재구현한 CLI 도구입니다.
+English | [한국어](README.ko.md)
 
-## 특징
+A disk usage analyzer for Linux, written in Rust. It shows which directories take up space, as text,
+a tree, JSON, or an interactive chart window. It is inspired by GNOME's
+[Baobab](https://gitlab.gnome.org/GNOME/baobab) and is not affiliated with it.
 
-- **빠른 스캔**: rayon 5개 스레드로 디렉터리 단위 병렬 순회
-- **낮은 메모리 사용**: `--max-depth` 아래는 노드를 만들지 않고 크기만 합산
-- **하드링크 감지**: `nlink > 1` 인 파일만 `(dev, inode)` 로 중복 제거
-- **다양한 출력 형식**: 텍스트, 트리 구조, JSON
-- **GUI**: treemap / rings 차트를 네이티브 창(CPU 렌더링)에서 (Baobab 스타일)
-- **Ctrl-C 안전**: SIGINT/SIGTERM 신호 처리 및 우아한 종료
+**Treemap**: the larger the block, the larger the directory.
 
-## 빌드
+![Treemap view of a sample project directory, with a tooltip on the "assets" block](docs/images/treemap.png)
+
+**Rings**: each ring outward is one directory level deeper.
+
+![Rings view of the same directory, with a tooltip on "assets/video"](docs/images/rings.png)
+
+The help text, messages and window labels are in Korean only. The controls are explained in English
+[below](#window-controls).
+
+## Features
+
+- Scans subdirectories in parallel on five threads.
+- Prints a one-level list, an indented tree, or JSON.
+- Opens a native window with treemap and rings charts. No browser, GPU or OpenGL is needed.
+- Counts a hard-linked file once and does not follow symbolic links inside the scanned directory.
+- Measures allocated disk blocks by default, or file lengths with `--apparent`.
+- On Ctrl-C, prints what it has scanned so far.
+- Ships as a single binary of about 3.9 MB.
+
+## Supported environments
+
+| Environment | Status |
+| --- | --- |
+| Linux x86_64 (glibc), command line | Tested |
+| Linux x86_64, window on X11 | Tested |
+| Linux x86_64, window on Wayland | Only checked that it opens and draws, in a nested Muffin session |
+| Regular GNOME or KDE Wayland sessions | Not tested |
+| Touch input, composing Korean with a live input method | Implemented, not tested on real devices |
+| Other CPU architectures, musl | Not tested |
+| macOS, Windows | Not supported |
+
+## Install
+
+There are no prebuilt binaries. You need Git, a C linker (such as the one installed with `gcc`) and
+[Rust](https://rustup.rs). No `-dev` system packages are required.
+
+**Rust version:** a dependency declares Rust 1.92 as its minimum. Builds were tested with 1.97.1 and
+1.99.1.
 
 ```bash
-cargo build --release
-```
-
-## 사용법
-
-```bash
-./target/release/disk_usage <경로> [옵션]
-```
-
-### 옵션
-
-| 옵션 | 설명 |
-|------|------|
-| `--json` | JSON 출력 형식 |
-| `-t, --tree` | 트리 구조 출력 |
-| `--max-depth <n>` | 최대 깊이 제한 (0=무제한). 기본 출력은 1, `--tree`/`--json` 은 무제한 |
-| `-n, --top <n>` | 각 디렉터리에서 큰 자식 n개만 표시 (0=전부) |
-| `--apparent` | apparent(보이는) 크기 사용 |
-| `-x, --one-filesystem` | 같은 파일시스템만 스캔 |
-| `-h, --help` | 도우미 표시 |
-
-### 예제
-
-```bash
-# 기본 스캔
+git clone https://github.com/jee1/disk_usage.git
+cd disk_usage
+cargo build --release --locked
 ./target/release/disk_usage /usr
-
-# 상위 10개만 표시
-./target/release/disk_usage /usr --top 10
-
-# 트리 구조로 출력 (깊이 2까지)
-./target/release/disk_usage /usr -t --max-depth 2
-
-# JSON 출력
-./target/release/disk_usage /usr --json
-
-# aparent 크기 사용
-./target/release/disk_usage /usr --apparent
-
-# 같은 파일시스템만 스캔
-./target/release/disk_usage /usr -x
 ```
 
-## GUI
-
-같은 바이너리의 `gui` 서브커맨드가 treemap / rings 차트를 네이티브 창으로 연다.
-웹 서버나 브라우저는 쓰지 않는다. 창은 바로 뜨고 스캔은 백그라운드 스레드에서 돈다.
+To put `disk_usage` in Cargo's bin directory (usually `~/.cargo/bin`), run this in the same directory:
 
 ```bash
-./target/release/disk_usage gui <경로> [옵션]
+cargo install --path . --locked
 ```
 
-옵션은 CLI 와 같다(`--max-depth`, `-n/--top`, `--apparent`, `-x`). 이전 웹 방식의
-`--port`, `--no-open` 은 없어졌다.
+The window loads the X11 or Wayland client libraries when it starts; a Linux desktop normally has
+them. To draw Korean file names it asks fontconfig (`fc-match`) for a Korean font.
 
-| 조작 | 동작 |
-|------|------|
-| treemap / rings 버튼 | 차트 종류 전환 |
-| 블록 위로 마우스 | 경로, 크기, 파일 수, 하위 디렉터리 수 툴팁 |
-| 클릭 | 그 디렉터리로 들어감 |
-| 우클릭, ↑ 버튼 | 한 단계 위로 |
-| 검색창 | 현재 디렉터리 아래에서 이름이 일치하는 가장 큰 항목으로 이동. 비우면 루트로 복귀 |
+## Usage
 
-상단에 경로(breadcrumb)와 현재 디렉터리의 크기, 파일 수, 하위 디렉터리 수가 표시된다.
-한글 이름은 fontconfig(`fc-match :lang=ko`)가 고른 글꼴로 그린다.
-복사와 붙여넣기는 창 안에서만 되고 다른 프로그램과는 주고받지 않는다.
+```text
+disk_usage <path> [options]
+disk_usage gui <path> [options]
+```
 
-OpenGL 이나 GPU 를 쓰지 않고 CPU 에서 직접 그린다(창은 winit, 화면 버퍼는 softbuffer,
-글꼴 읽기는 skrifa). 빌드에 시스템 개발 패키지가 필요 없고, 실행 파일은 libc 만 링크한다.
-X11 과 Wayland 모두 winit 이 다룬다(X11 과 muffin 의 Wayland 에서 확인했다).
+| Option | Meaning |
+| --- | --- |
+| `-t`, `--tree` | Print an indented tree |
+| `--json` | Print JSON |
+| `--max-depth <n>` | Limit the depth of the tree, JSON or window. `0` means unlimited, which is the default. The plain list always shows one level |
+| `-n <n>`, `--top <n>` | Keep only the `n` largest subdirectories of each directory. `0` keeps all, which is the default |
+| `--apparent` | Add up file lengths instead of allocated disk blocks |
+| `-x`, `--one-filesystem` | Skip directories on other filesystems |
+| `-h`, `--help` | Print help |
+
+`--tree` and `--json` have no effect with `gui`. If both are given on the command line, JSON is printed.
+
+### Examples
+
+The list shows subdirectories, largest first. `총 합계` is the total, and `(직속 파일)` is the files
+directly inside the scanned directory.
+
+```console
+$ disk_usage project --top 3
+총 합계: 1.02 GiB
+assets: 302.03 MiB
+datasets: 274.02 MiB
+build: 251.02 MiB
+(직속 파일): 1.04 MiB
+```
+
+```console
+$ disk_usage project --tree --max-depth 2 --top 2
+project: 1.02 GiB
+  assets: 302.03 MiB
+    video: 240.02 MiB
+    images: 31.01 MiB
+  datasets: 274.02 MiB
+    training: 213.01 MiB
+    validation: 36.00 MiB
+```
+
+JSON sizes are in bytes. `children` is left out when it is empty.
+
+```console
+$ disk_usage project --json --max-depth 1 --top 2
+{
+  "name": "project",
+  "size": 1091702784,
+  "children": [
+    {
+      "name": "assets",
+      "size": 316698624
+    },
+    {
+      "name": "datasets",
+      "size": 287330304
+    }
+  ]
+}
+```
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Finished. Items that could not be read are counted on stderr |
+| `1` | Bad arguments, or the path could not be scanned |
+| `130` | Interrupted by Ctrl-C or `SIGTERM`. The output covers only what was scanned. The window exits with `0` instead |
+
+## Window controls
 
 ```bash
-./target/release/disk_usage gui /usr
+disk_usage gui /usr
 ```
 
-## 성능
+The window opens at once and the scan runs in the background. The second line shows the current path,
+then its size, number of files (`파일`) and number of direct subdirectories (`하위 디렉터리`).
 
-메모리 목표는 CLI 20MB 이하, GUI 는 목표 밖이지만 실측으로 적는다.
+| Input | Action |
+| --- | --- |
+| `treemap` / `rings` buttons | Switch the chart |
+| Move the pointer over a block | Show its path, size, file count and subdirectory count |
+| Click a block | Enter that directory, if it has subdirectories |
+| Right-click the chart, or click `↑` | Go up one level |
+| Type in the search box (`이름 검색`) | Go to the largest directory whose name contains the text, searching the whole scan. If it has no subdirectories, its parent is shown |
+| Clear the search box, or no match | Return to the scanned directory |
+| Ctrl `+` / Ctrl `-` / Ctrl `0` | Zoom in / zoom out / reset zoom |
 
-22코어 시스템, 파일 캐시가 데워진 상태의 최대 RSS:
+## Performance
 
-| 모드 | 대상 | 최대 RSS | 시간 |
-|------|------|----------|------|
-| CLI 기본 출력 | `/usr` (약 50만 파일) | 약 5.6MB | 약 0.2~0.3초 |
-| CLI 기본 출력 | `/home` (약 490GiB, 하드링크 59만 개, 읽지 못한 항목 32개) | 약 16.3MB | 약 3~15초 (캐시와 시스템 부하에 따라) |
-| `gui` | `/usr`, treemap 과 rings 조작 뒤 | 약 27MB | |
-| `gui` | 작은 디렉터리(차트 거의 없음) | 약 15MB | |
+Measured on 2026-12-26 with a release build on Linux 7.0, an Intel Core Ultra 7 155H (22 threads), 30 GiB
+of RAM and an NVMe disk. Other programs were running (load average 8 to 13), so treat the times as rough.
+Memory is peak resident memory.
 
-GUI 메모리는 렌더링 방식이 좌우했다. OpenGL 경로(eframe + glow)는 Mesa 가 libLLVM 을
-끌어와 빈 창이 87MB, `/usr` 조작 뒤 113MB 였다. wgpu 는 빈 창이 112MB 라 더 나빴다.
-CPU 렌더링으로 바꾸고 한글 글꼴을 mmap 으로 읽어(약 27MB 절감) 20MB 대가 됐다. 스캔 트리 자체는 이 구간에서 1MB 미만만 차지한다
-(1/10000 미만 노드를 버려 시험했을 때 0.4MB 차이). 스캔 스레드는 rayon 5개로 고정한다. 하드링크 집합은 마지막 링크를 만나면 항목을 지워
-`/home` 의 최대 RSS 를 약 20.2MB 에서 약 16.3MB 로 낮췄다.
-실행 파일은 약 3.9MB 다(egui 를 쓰던 판은 6.8MB). 줄인 방법은 DESIGN.md 에 있다.
+| Run | Time | Memory |
+| --- | --- | --- |
+| Plain list of `/usr` (14 GiB, about 570,000 files), five runs in a row | 1.2 s for the first, then 0.24 to 0.44 s | 4.1 to 5.0 MB |
+| Plain list of `/home` (611 GiB, many hard links), two runs | 24.5 s, 12.8 s | 16.7 MB, 18.6 MB |
+| Window on `/usr`, after using both charts | | 26.3 MB |
+| Window on a directory with 33 files | | 14.5 MB |
 
-## 설계
+Memory grows with the number of directories shown and with the number of hard-linked files whose other
+links have not been seen yet.
 
-DESIGN.md를 참고하세요. 주요 설계 결정사항:
+## Known limitations
 
-- 디렉터리 하나당 재귀 한 번, 하위 디렉터리는 rayon `par_iter` 로 병렬 처리
-- 하드링크는 `nlink > 1` 인 파일만 `(dev, ino)` 튜플 집합으로 dedup
-- SIGINT/SIGTERM 신호 처리로 우아한 종료 (GUI 는 창을 닫는다)
-- rayon 스레드 풀 5개로 제한
+- **Korean only.** There is no option to change the language.
+- **Directories only.** Individual files are not listed; their sizes are added to their directory.
+- **Totals are slightly lower than `du`.** The blocks used by directories themselves are not counted. On
+  `/usr` this was 13.8 GiB here against 14.1 GiB from `du`. Sockets, pipes and device files are not
+  counted either.
+- **Hard links across directories.** The file is added to whichever directory the scan reaches first, so
+  the size of those directories can differ between runs. The total does not.
+- **Symbolic link as the path.** `disk_usage link` fails with `not a directory`. Add a slash: `disk_usage link/`.
+- **Non-UTF-8 path argument.** The program stops with a panic. Such names inside the scanned directory
+  work, with the invalid bytes shown as `�`.
+- **Clipboard.** Copy and paste in the search box do not reach other programs.
+- **Read-only view.** The window cannot rescan, open or delete anything.
 
-## 시험
+## Development
 
 ```bash
-cargo test
-cargo clippy --all-targets
+cargo test --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo fmt --check
 ```
 
-## 라이선스
+[DESIGN.md](DESIGN.md) describes the data model, the modules and the reasons behind the main choices.
+Comments in the source are in Korean.
 
-MIT. 실행 파일에 넣는 글꼴은 각자의 라이선스를 따른다: Ubuntu Light(Ubuntu Font Licence 1.0),
-Hack(MIT, Bitstream Vera), Noto Emoji(SIL OFL 1.1), emoji-icon-font(MIT).
+## License
+
+[MIT](LICENSE). The binary embeds four fonts that keep their own licenses; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
