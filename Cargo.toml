@@ -7,11 +7,32 @@ edition = "2021"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-egui = { version = "0.34", default-features = false, features = ["default_fonts"] }
-egui_software_backend = "0.0.3"
 libc = "0.2"
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita", "rwh_06"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+skrifa = { version = "0.40", default-features = false, features = ["std"] }
+miniz_oxide = "0.8"
+
+[build-dependencies]
+# 내장 글꼴 파일(Ubuntu, Hack, Noto Emoji, emoji-icon-font). build.rs 가 압축해 넣는다
+epaint_default_fonts = "0.34"
+miniz_oxide = { version = "0.8", features = ["with-alloc"] }
 
 [profile.release]
 lto = true
 codegen-units = 1
 strip = true
+
+# 창 연결과 글꼴 읽기는 속도에 거의 영향이 없어 크기로, 스캔과 JSON 은 속도로 맞춘다
+[profile.release.package."*"]
+opt-level = "z"
+[profile.release.package.rayon]
+opt-level = 3
+[profile.release.package.rayon-core]
+opt-level = 3
+[profile.release.package.crossbeam-deque]
+opt-level = 3
+[profile.release.package.crossbeam-epoch]
+opt-level = 3
+[profile.release.package.serde_json]
+opt-level = 3
