@@ -1,8 +1,8 @@
 //! 네이티브 GUI. treemap / rings 차트를 CPU 로 직접 그린다.
 //!
 //! 창과 입력은 winit, 픽셀 내보내기는 softbuffer, 글꼴 읽기는 skrifa 가 맡고 나머지(도형, 글자
-//! 배치, 위젯)는 `gui/` 아래 모듈에 있다. 범용 GUI 라이브러리(egui)를 쓰던 때보다 실행 파일이
-//! 작다. OpenGL 은 쓰지 않는다: Mesa 가 libLLVM 을 끌어와 빈 창이 87MB 였다.
+//! 배치, 위젯)는 `gui/` 아래 모듈에 있다. 실행 파일을 작게 하려고 범용 GUI 라이브러리를 쓰지
+//! 않는다. OpenGL 도 쓰지 않는다: Mesa 가 libLLVM 을 끌어와 빈 창이 87MB 였다.
 //!
 //! 스캔은 별도 스레드에서 돌고(`scan::scan`, rayon 풀 `SCAN_THREADS` 개), 창은 바로 뜬다.
 //! 결과 트리는 `focus`(루트부터의 자식 인덱스 경로)로 드릴다운한다.
@@ -197,7 +197,7 @@ fn search_focus(root: &Node, query: &str) -> Vec<usize> {
 }
 
 fn hash_hue(s: &str) -> f32 {
-    // 이름이 같으면 색이 같도록 UTF-16 코드 단위 기준 31 곱 해시 (이전 웹 화면과 같은 색)
+    // 이름이 같으면 색이 같도록 UTF-16 코드 단위 기준 31 곱 해시
     let h = s
         .encode_utf16()
         .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));

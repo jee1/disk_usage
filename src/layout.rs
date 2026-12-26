@@ -18,7 +18,7 @@ pub struct Arc {
     pub ring: usize,
 }
 
-/// sizes: 큰 순 정렬이 가정된다 (정렬하지 않음). 반환은 같은 길이·같은 순서.
+/// sizes: 큰 순 정렬이 가정된다 (정렬하지 않음). 반환은 같은 길이, 같은 순서.
 /// 면적 = sizes[i] / total * rect.w * rect.h.
 pub fn squarify(sizes: &[u64], rect: Rect) -> Vec<Rect> {
     let total: u64 = sizes.iter().sum();
