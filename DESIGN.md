@@ -39,7 +39,7 @@ Node {
 | `baobab_scanner_get_total_size`, `get_total_elements` | `Node::size`, `Node::file_count` |
 | `set_show_allocated_size` | `--apparent` / 기본 allocated |
 | `baobab_folder_display_*`, treeview | `--tree` 텍스트 트리 출력 |
-| treemap / rings chart | `gui` 서브커맨드: egui 네이티브 창(CPU 렌더링) (`gui.rs` 그리기, `layout.rs` 배치 계산) |
+| treemap / rings chart | `gui` 서브커맨드: 네이티브 창(CPU 렌더링) (`gui.rs` 화면, `gui/` 그리기와 입력, `layout.rs` 배치 계산) |
 | `baobab_location_*`, `queue_query_fs_usage`, `statfs` | 없음 (`--fs-usage` 는 구현하지 않았다) |
 | `-a/--all-file-systems` | `-x/--one-filesystem` (다른 마운트 건너뛰기, 방향은 반대) |
 | recent files, D-Bus, drag-drop | 없음 |
@@ -48,16 +48,32 @@ Node {
 
 - `scan.rs`: 디렉터리 스캔. `Node` 트리를 만든다. 출력과 화면을 모른다.
 - `output.rs`: `Node` 를 텍스트, 트리, JSON 으로 쓴다 (`io::Write` 로).
-- `layout.rs`: squarified treemap 과 rings 부채꼴 배치. egui 에 의존하지 않는 순수 함수.
-- `gui.rs`: egui 앱(`egui_software_backend`). 스캔 스레드, 드릴다운, 검색, 그리기.
+- `layout.rs`: squarified treemap 과 rings 부채꼴 배치. 화면을 모르는 순수 함수.
+- `gui.rs`: 화면 구성. 스캔 스레드, 드릴다운, 검색, treemap 과 rings 그리기.
+- `gui/window.rs`: 창과 입력(winit), 화면 내보내기(softbuffer). 다시 그릴 일이 있을 때만 깨어난다.
+- `gui/ui.rs`: 버튼, 라벨, 입력창, 툴팁과 포커스. 직전 프레임의 위젯 자리로 마우스를 판정한다.
+- `gui/edit.rs`: 입력창 편집 상태(커서, 선택, 한글 조합, 되돌리기). 창과 그리기를 모른다.
+- `gui/text.rs`: 글꼴 고르기, 글자 배치, 글리프 비트맵(윤곽선과 힌팅은 skrifa).
+- `gui/paint.rs`: 픽셀 버퍼에 사각형, 다각형, 선, 비트맵을 그린다.
+- `build.rs`: 내장 글꼴 4개를 압축해 실행 파일에 넣는다. 쓰는 글꼴만 실행 중에 푼다.
 - `main.rs`: 인자 파싱, 신호 처리, rayon 풀(5개) 생성.
 
 ## 성능 목표
 
 - CLI: 원본 대비 시간과 최대 RSS 가 모두 작을 것. 목표 20MB 이하. `/usr` 약 4MB, `/home` 약 20MB (한계에 가깝다).
 - 병렬: 디렉터리 하나는 한 작업에서 순차로 읽고, 하위 디렉터리는 rayon 으로 나눈다.
-- GUI: 20MB 목표 밖(주인 확인)이지만 최대한 줄인다. `/usr` 스캔 뒤 약 24MB, 조작 뒤 약 26MB.
+- GUI: 20MB 목표 밖(주인 확인)이지만 최대한 줄인다. `/usr` 스캔과 조작 뒤 약 27MB.
   OpenGL(eframe/glow)은 빈 창이 87MB 였고(Mesa 가 libLLVM 40MB 를 상주시킨다), wgpu 는 112MB 였다.
+
+## 실행 파일 크기
+
+release 약 3.9MB. egui 를 쓰던 판은 6.8MB 였다. 2026-12 에 비교한 결과다.
+
+- egui 를 두고 글꼴 압축과 빌드 설정만 바꾸면 5.6MB 이고 최대 메모리가 약 3MB 는다.
+- epaint 만 남기면 글꼴과 위젯을 빼고도 4.6MB 다.
+- 창 연결(winit, softbuffer)이 약 1.6MB 로 가장 크다. Wayland 를 빼면 약 1.2MB, Wayland 제목줄
+  (`wayland-csd-adwaita`)만 빼면 약 0.4MB 가 더 준다. 둘 다 기능이라 남겼다.
+- `panic = "abort"` 는 약 0.26MB 를 줄이지만 스캔 스레드의 panic 이 오류 화면 대신 강제 종료가 된다.
 
 ## 출력
 
